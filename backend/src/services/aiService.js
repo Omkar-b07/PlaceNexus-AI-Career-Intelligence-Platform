@@ -151,7 +151,11 @@ function buildAnalysis(resumeText, jobDescription, addedSkills = [], ai = {}) {
   };
 }
 
-function parseJson(content) { return JSON.parse(content.replace(/^```json\s*|\s*```$/g, '').trim()); }
+function parseJson(content) {
+  const trimmed = content.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return JSON.parse(fenced ? fenced[1] : trimmed);
+}
 
 function geminiResponseText(response) {
   return response?.candidates?.[0]?.content?.parts
@@ -160,14 +164,29 @@ function geminiResponseText(response) {
     .trim();
 }
 
+function geminiResponseError(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function geminiDiagnostic(stage, path, expected, actual, metadata = {}) {
+  return { stage, path, expected, actual, ...metadata };
+}
+
 // All server-side Gemini calls share this transport. Feature services supply a
 // strict prompt and validate the returned JSON before it reaches persistence.
-export async function requestGeminiJson(prompt, emptyResponseMessage = 'Gemini API returned no content.') {
+export async function requestGeminiJson(prompt, emptyResponseMessage = 'Gemini API returned no content.', { responseSchema } = {}) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error('Gemini is not configured.');
 
   const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const generationConfig = {
+    temperature: 0.2,
+    responseMimeType: 'application/json'
+  };
+  if (responseSchema) generationConfig.responseSchema = responseSchema;
   let response;
   try {
     response = await fetch(endpoint, {
@@ -178,32 +197,49 @@ export async function requestGeminiJson(prompt, emptyResponseMessage = 'Gemini A
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json'
-        }
+        generationConfig
       }),
       signal: AbortSignal.timeout(20_000)
     });
   } catch {
-    throw new Error('Gemini request was unavailable or timed out.');
+    throw geminiResponseError('Gemini request was unavailable or timed out.', 'GEMINI_UNAVAILABLE');
   }
 
   if (!response.ok) throw new Error(`Gemini API returned ${response.status}.`);
-  let responseText;
+  let payload;
   try {
-    responseText = geminiResponseText(await response.json());
+    payload = await response.json();
   } catch {
-    const error = new Error('Gemini API returned malformed JSON.');
-    error.code = 'GEMINI_INVALID_RESPONSE';
+    const error = geminiResponseError('Gemini API returned malformed response metadata.', 'GEMINI_INVALID_RESPONSE');
+    error.diagnostic = geminiDiagnostic('gemini-response-envelope', '$', 'JSON response envelope', 'invalid JSON');
     throw error;
   }
+  const candidate = payload?.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+  if (finishReason === 'SAFETY' || finishReason === 'RECITATION' || payload?.promptFeedback?.blockReason) {
+    const error = geminiResponseError('Gemini blocked this response for safety.', 'GEMINI_SAFETY_BLOCKED');
+    error.diagnostic = geminiDiagnostic('gemini-response-candidate', 'candidates[0].finishReason', 'STOP', finishReason || payload.promptFeedback.blockReason);
+    throw error;
+  }
+  if (finishReason === 'MAX_TOKENS') {
+    const error = geminiResponseError('Gemini response was truncated by the output token limit.', 'GEMINI_TRUNCATED_RESPONSE');
+    error.diagnostic = geminiDiagnostic('gemini-response-candidate', 'candidates[0].finishReason', 'STOP', finishReason);
+    throw error;
+  }
+  const responseText = geminiResponseText(payload);
   if (!responseText) throw new Error(emptyResponseMessage);
   try {
     return parseJson(responseText);
-  } catch {
-    const error = new Error('Gemini API returned malformed JSON.');
-    error.code = 'GEMINI_INVALID_RESPONSE';
+  } catch (parseError) {
+    const error = geminiResponseError('Gemini API returned malformed JSON.', 'GEMINI_INVALID_RESPONSE');
+    const position = String(parseError?.message || '').match(/position (\d+)/i)?.[1];
+    error.diagnostic = geminiDiagnostic(
+      'gemini-json-parse',
+      '$',
+      'valid JSON object',
+      'malformed JSON response',
+      { finishReason: finishReason || 'UNKNOWN', responseLength: responseText.length, ...(position ? { parsePosition: Number(position) } : {}) }
+    );
     throw error;
   }
 }
@@ -280,4 +316,3 @@ Return valid JSON only in this exact shape:
   }
   return result;
 }
-

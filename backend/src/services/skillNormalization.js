@@ -11,8 +11,18 @@ function comparable(value) {
 const canonicalSkills = [...new Set(profileCatalog.skillCategories.flatMap((category) => category.skills))];
 const skillAliases = new Map([
   ...canonicalSkills.map((skill) => [comparable(skill), skill]),
-  ...Object.entries(profileCatalog.skillAliases).map(([alias, skill]) => [comparable(alias), skill])
+  ...Object.entries(profileCatalog.skillAliases).map(([alias, skill]) => [comparable(alias), skill]),
+  ['react js', 'React'],
+  ['node js', 'Node.js'],
+  ['express js', 'Express.js'],
+  ['mongo', 'MongoDB'],
+  ['mongo db', 'MongoDB'],
+  ['relational database', 'SQL'],
+  ['relational databases', 'SQL'],
+  ['sql database', 'SQL'],
+  ['sql databases', 'SQL']
 ]);
+const relationalDatabaseSkills = new Set(['sql', 'mysql', 'postgresql', 'sqlite', 'oracle', 'sql server']);
 
 function sourceItems(value) {
   if (Array.isArray(value)) return value;
@@ -36,6 +46,14 @@ export function canonicalSkill(value) {
 
 export function normalizeSkill(value) {
   return comparable(canonicalSkill(value));
+}
+
+export function skillsMatch(left, right) {
+  const normalizedLeft = normalizeSkill(left);
+  const normalizedRight = normalizeSkill(right);
+  if (!normalizedLeft || !normalizedRight) return false;
+  return normalizedLeft === normalizedRight
+    || (relationalDatabaseSkills.has(normalizedLeft) && relationalDatabaseSkills.has(normalizedRight));
 }
 
 export function extractSkills(value) {

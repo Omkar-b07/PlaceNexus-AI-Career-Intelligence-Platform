@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { randomUUID } from 'node:crypto';
 import resumeRoutes from './routes/resumeRoutes.js';
 import jobRoutes from './routes/jobRoutes.js';
 import careerRoutes from './routes/careerRoutes.js';
@@ -11,15 +12,24 @@ import authRoutes from './routes/authRoutes.js';
 import dsaRoutes from './routes/dsaRoutes.js';
 import tpoRoutes from './routes/tpoRoutes.js';
 import planRoutes from './routes/planRoutes.js';
+import careerRoadmapRoutes from './routes/careerRoadmapRoutes.js';
+import recommendationRoutes from './routes/recommendationRoutes.js';
+import preparationRoutes from './routes/preparationRoutes.js';
 import { analyzeJobDescription } from './controllers/jobController.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requireAuth } from './middleware/requireAuth.js';
 import { requireAdmin } from './middleware/requireAdmin.js';
+import { requireStudent } from './middleware/requireStudent.js';
 import { profilePhotoDirectory } from './middleware/upload.js';
 
 const app = express();
 
 app.use(cors());
+app.use((req, res, next) => {
+  req.requestId = randomUUID();
+  res.setHeader('X-Request-Id', req.requestId);
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use('/profile-photos', express.static(profilePhotoDirectory, { dotfiles: 'deny', index: false, maxAge: '7d' }));
@@ -40,6 +50,10 @@ app.use('/jobs', requireAuth, placementJobRoutes);
 app.use('/applications', requireAuth, applicationRoutes);
 app.use('/notifications', requireAuth, notificationRoutes);
 app.use('/api/dsa', requireAuth, dsaRoutes);
+app.use('/api/career-roadmaps', requireAuth, requireStudent, careerRoadmapRoutes);
+app.use('/api/recommendations', requireAuth, requireStudent, recommendationRoutes);
+app.use('/api/aptitude', requireAuth, (req, _res, next) => { req.preparationModule = 'aptitude'; next(); }, preparationRoutes);
+app.use('/api/interview-prep', requireAuth, (req, _res, next) => { req.preparationModule = 'interview'; next(); }, preparationRoutes);
 app.use('/tpo', requireAuth, requireAdmin, tpoRoutes);
 
 app.use(notFoundHandler);

@@ -6,6 +6,14 @@ export function notFoundHandler(req, res) {
 }
 
 export function errorHandler(error, req, res, _next) {
+  if (error?.diagnostic) {
+    console.warn('[api] Request failed validation.', JSON.stringify({
+      requestId: req.requestId || null,
+      code: error.code || 'SERVER_ERROR',
+      ...error.diagnostic
+    }));
+  }
+
   if (error?.name === 'MulterError') {
     const isProfilePhoto = String(req.originalUrl || '').startsWith('/profile/photo');
     const message = error.code === 'LIMIT_FILE_SIZE' ? isProfilePhoto ? 'Profile photos must be 3MB or smaller.' : 'Resume files must be 10MB or smaller.' : error.message;

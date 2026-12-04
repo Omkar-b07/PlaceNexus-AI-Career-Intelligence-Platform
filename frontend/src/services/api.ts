@@ -1,4 +1,5 @@
 import type { CareerAnalysis, CareerHistoryDetail, CareerHistorySummary, InstantPlanDurationHours, InstantSkillPlan, LearningResource, ResumeData } from '../types/career'
+import type { CareerRoadmap, RoadmapEvidence, RoadmapSummary, RoadmapEvidenceMode } from '../types/careerRoadmap'
 import type { ApplicationTrackingResult, DriveAnalytics, InAppNotification, JdAnalysis, LegacyResumeItem, PlacementApplication, PlacementJob, ProfileCompletion, StudentAnalysisSource, StudentProfile, TpoApplication, TpoDashboard, TpoNotification, TpoStudent } from '../types/placement'
 import { clearAuthSession, getAuthToken } from './auth'
 
@@ -171,6 +172,64 @@ export function fetchSavedInstantPlan() {
   return request<InstantSkillPlan>('/api/plan/instant', { method: 'GET' })
 }
 
+export function getRoadmapEvidence() {
+  return request<RoadmapEvidence>('/api/career-roadmaps/evidence')
+}
+
+export function getCareerRoadmaps() {
+  return request<{ items: RoadmapSummary[] }>('/api/career-roadmaps').then((result) => result.items || [])
+}
+
+export function getCareerRoadmap(roadmapId: string) {
+  return request<CareerRoadmap>(`/api/career-roadmaps/${encodeURIComponent(roadmapId)}`)
+}
+
+export function generateCareerRoadmap(input: {
+  jobId?: string
+  jobDescription?: string
+  targetRole?: string
+  evidenceMode: RoadmapEvidenceMode
+  weeks: 2 | 4 | 6 | 8
+  preferences: { budget: 'ANY' | 'FREE' | 'PAID'; difficulty: 'ANY' | 'Beginner' | 'Intermediate' | 'Advanced'; hoursPerWeek: number }
+}) {
+  return request<CareerRoadmap>('/api/career-roadmaps/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  })
+}
+
+export function regenerateCareerRoadmap(roadmapId: string) {
+  return request<CareerRoadmap>(`/api/career-roadmaps/${encodeURIComponent(roadmapId)}/regenerate`, { method: 'POST' })
+}
+
+export function updateCareerRoadmapTask(roadmapId: string, taskId: string, completed: boolean) {
+  return request<CareerRoadmap>(`/api/career-roadmaps/${encodeURIComponent(roadmapId)}/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ completed })
+  })
+}
+
+export function updateResourceProgress(resourceType: 'courses' | 'certifications', resourceId: string, status: string) {
+  return request<{ resourceType: string; resourceId: string; status: string }>(
+    `/api/recommendations/${resourceType}/${encodeURIComponent(resourceId)}/progress`,
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) }
+  )
+}
+
+export function getRecommendationCatalog(resourceType: 'courses' | 'certifications') {
+  return request<{ items: { id: string; progress: string | null }[] }>(`/api/recommendations/${resourceType}`)
+    .then((result) => result.items || [])
+}
+
+export function saveRecommendedResource(resourceType: 'courses' | 'certifications', resourceId: string) {
+  return request<{ resourceType: string; resourceId: string; status: string }>(
+    `/api/recommendations/${resourceType}/${encodeURIComponent(resourceId)}/save`,
+    { method: 'POST' }
+  )
+}
+
 
 export function getStudentProfile() {
   return request<{ profile: StudentProfile; completion: ProfileCompletion }>('/profile')
@@ -331,3 +390,106 @@ export function getDsaTopics() { return request<{ items: string[] }>('/api/dsa/t
 export function getDsaDifficulties() { return request<{ items: string[] }>('/api/dsa/difficulties').then((result) => result.items || []) }
 export function getDsaDashboard() { return request<DsaDashboard>('/api/dsa/dashboard') }
 export function updateDsaProblemStatus(problemId: string, status: 'solved' | 'unsolved') { return request<{ dashboard: DsaDashboard }>(`/api/dsa/problems/${encodeURIComponent(problemId)}/status`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) }) }
+
+export type PrepDashboard = {
+  availableQuestions: number
+  topicCount: number
+  categoryCounts: Record<string, number>
+  totalQuestionsAttempted: number
+  correctAnswers: number
+  accuracy: number | null
+  averageTimePerQuestion: number
+  mockTestsCompleted: number
+  overallProgress: number
+  topicPerformance: { topic: string; attempted: number; correct: number; accuracy: number }[]
+  recommendedTopics: string[]
+  recentActivity: PrepHistoryItem[]
+}
+export type PrepHistoryItem = {
+  id: string
+  title: string
+  mode: string
+  totalQuestions: number
+  correct: number
+  attempted: number
+  accuracy: number | null
+  elapsedSeconds: number
+  completedAt: string | null
+}
+export type PrepQuestion = {
+  id: string
+  category: string
+  topic: string
+  subtopic: string
+  type: 'mcq' | 'descriptive' | 'discussion'
+  difficulty: string
+  question: string
+  options: string[]
+  supportingData?: Record<string, number> | null
+  discussionGuidance?: Record<string, unknown> | null
+  correctAnswer?: string
+  explanation?: string
+  source: string
+  verificationStatus: string
+}
+export type PrepSession = { id: string; mode: string; durationSeconds: number; questions: PrepQuestion[] }
+export type PrepResult = {
+  sessionId: string
+  total: number
+  attempted: number
+  correct: number
+  incorrect: number
+  unattempted: number
+  accuracy: number | null
+  elapsedSeconds: number
+  averageTimePerQuestion: number
+  weakTopics: string[]
+  recommendedTopics: string[]
+  results: { questionId: string; answer: string | null; correctAnswer: string | null;   isCorrect: boolean | null; explanation: string; topic: string }[]
+}
+
+export function getPrepDashboard(module: 'aptitude' | 'interview') {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepDashboard>(`${path}/dashboard`)
+}
+export function getPrepTopics(module: 'aptitude' | 'interview') {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<{ categories: string[]; topics: string[] }>(`${path}/topics`)
+}
+export function getPrepQuestions(module: 'aptitude' | 'interview', filters: { category?: string; topic?: string; difficulty?: string; page?: number; limit?: number } = {}) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  const params = new URLSearchParams()
+  Object.entries(filters).forEach(([key, value]) => { if (value !== undefined && value !== '') params.set(key, String(value)) })
+  return request<{ questions: PrepQuestion[]; pagination: { page: number; limit: number; total: number } }>(`${path}/questions?${params.toString()}`)
+}
+export function createPrepSession(module: 'aptitude' | 'interview', input: { mode: string; category?: string; topic?: string; difficulty?: string; questionCount: number; durationSeconds?: number }) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepSession>(`${path}/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+}
+export function submitPrepSession(module: 'aptitude' | 'interview', sessionId: string, input: { answers: Record<string, string>; elapsedSeconds: number; markedForReview?: string[] }) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepResult>(`${path}/sessions/${encodeURIComponent(sessionId)}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+}
+export function savePrepSessionAnswers(module: 'aptitude' | 'interview', sessionId: string, answers: Record<string, string>) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<{ saved: number }>(`${path}/sessions/${encodeURIComponent(sessionId)}/answers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) })
+}
+export function completePrepSession(module: 'aptitude' | 'interview', sessionId: string, input: { answers?: Record<string, string>; elapsedSeconds: number; markedForReview?: string[] }) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepResult>(`${path}/sessions/${encodeURIComponent(sessionId)}/complete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+}
+export function getPrepPerformance(module: 'aptitude' | 'interview') {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepDashboard>(`${path}/performance`)
+}
+export function getGroupDiscussionResources() {
+  return request<{ questions: PrepQuestion[]; pagination: { page: number; limit: number; total: number } }>('/api/interview-prep/group-discussions')
+}
+export function getPrepHistory(module: 'aptitude' | 'interview') {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<{ items: PrepHistoryItem[] }>(`${path}/history`).then((result) => result.items)
+}
+export function evaluatePrepAnswer(module: 'aptitude' | 'interview', questionId: string, answer: string) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<{ isCorrect: boolean | null; referenceAnswer: string; explanation: string; feedback: Record<string, unknown>; source: string }>(`${path}/evaluate-answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ questionId, answer }) })
+}

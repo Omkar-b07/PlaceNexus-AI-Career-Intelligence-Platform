@@ -83,6 +83,21 @@ export async function connectDatabase() {
         { userId: 1, updatedAt: -1 },
         { name: 'instant_plans_by_user' }
       );
+      await database.collection('career_roadmaps').createIndexes([
+        { key: { userId: 1, updatedAt: -1 }, name: 'career_roadmaps_by_user' },
+        { key: { userId: 1, requestHash: 1 }, name: 'unique_career_roadmap_generation', unique: true }
+      ]);
+      await database.collection('student_learning_progress').createIndex(
+        { userId: 1, resourceType: 1, resourceId: 1 },
+        { name: 'unique_student_learning_resource', unique: true }
+      );
+      await database.collection('prep_sessions').createIndexes([
+        { key: { userId: 1, module: 1, completedAt: -1 }, name: 'prep_sessions_by_user_module' },
+        { key: { userId: 1, sessionId: 1 }, name: 'unique_prep_session_user', unique: true }
+      ]);
+      await database.collection('prep_questions').createIndexes([
+        { key: { module: 1, active: 1, category: 1, topic: 1 }, name: 'prep_questions_by_module_topic' }
+      ]);
       return database;
     })().catch((error) => {
       databasePromise = undefined;
@@ -125,6 +140,22 @@ export async function getInstantPlansCollection() {
   return (await connectDatabase()).collection('instant_plans');
 }
 
+export async function getCareerRoadmapsCollection() {
+  return (await connectDatabase()).collection('career_roadmaps');
+}
+
+export async function getStudentLearningProgressCollection() {
+  return (await connectDatabase()).collection('student_learning_progress');
+}
+
+export async function getPrepSessionsCollection() {
+  return (await connectDatabase()).collection('prep_sessions');
+}
+
+export async function getPrepQuestionsCollection() {
+  return (await connectDatabase()).collection('prep_questions');
+}
+
 /**
  * Operational/audit records for explicitly TPO-assigned historical uploads.
  * This never stores resume text and is separate from the canonical student
@@ -146,4 +177,3 @@ export async function getLegacyResumeAssignmentsCollection() {
   }
   return legacyResumeAssignmentsCollectionPromise;
 }
-

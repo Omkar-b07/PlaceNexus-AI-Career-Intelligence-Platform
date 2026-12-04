@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -29,6 +29,8 @@ import PlacementManagement, {
 } from "../components/PlacementManagement";
 import TpoDriveManagement from "../components/TpoDriveManagement";
 import DsaPreparation from "../components/DsaPreparation";
+import AptitudePrep from "../components/AptitudePrep";
+import InterviewPrep from "../components/InterviewPrep";
 import TpoWorkspace from "../components/TpoWorkspace";
 import type {
   CareerAnalysis,
@@ -37,6 +39,8 @@ import type {
   InstantSkillPlan,
   ResumeData,
 } from "../types/career";
+
+const CareerRoadmap = lazy(() => import("../components/CareerRoadmap"));
 
 type View =
   | "placement"
@@ -51,7 +55,8 @@ type View =
   | "dsa"
   | "interviewPrep"
   | "aptitudePrep"
-  | "history";
+  | "history"
+  | "careerRoadmap";
 
 const viewPaths: Record<View, string> = {
   placement: "/placement-hub",
@@ -67,6 +72,7 @@ const viewPaths: Record<View, string> = {
   interviewPrep: "/interview-prep",
   aptitudePrep: "/aptitude-prep",
   history: "/saved-analyses",
+  careerRoadmap: "/career-roadmap",
 };
 
 function viewFromPath(): View {
@@ -379,6 +385,7 @@ function StudentDashboard({
     ["analyze", "Analyze Fit"],
     ["simulator", "What-if Simulator"],
     ["plan", "Quick Roadmap"],
+    ["careerRoadmap", "Career Roadmap"],
     ["dsa", "DSA Preparation"],
     ["interviewPrep", "Interview Prep"],
     ["aptitudePrep", "Aptitude Prep"],
@@ -1135,19 +1142,14 @@ function StudentDashboard({
                 )}
               </section>
             )}
+            {view === "careerRoadmap" && (
+              <Suspense fallback={<div className="roadmap-state" role="status">Loading Career Roadmap…</div>}>
+                <CareerRoadmap />
+              </Suspense>
+            )}
             {view === "dsa" && <DsaPreparation />}
-            {view === "interviewPrep" && (
-              <section className="single-panel">
-                <h1>Interview Prep</h1>
-                <p>Coming soon.</p>
-              </section>
-            )}
-            {view === "aptitudePrep" && (
-              <section className="single-panel">
-                <h1>Aptitude Prep</h1>
-                <p>Coming soon.</p>
-              </section>
-            )}
+            {view === "interviewPrep" && <InterviewPrep />}
+            {view === "aptitudePrep" && <AptitudePrep />}
             {currentPlacementSection && (
               <PlacementManagement
                 section={currentPlacementSection}
