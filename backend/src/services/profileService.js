@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const profileCatalog = require('../../../shared/profileCatalog.json');
 const branchValues = new Set(profileCatalog.branchOptions.map(({ value }) => value));
+export const profileBranchLabel = branch => profileCatalog.branchOptions.find(option => option.value === branch)?.label || branch;
 
 function validationError(message) {
   const error = new Error(message);
@@ -248,16 +249,18 @@ export async function listActiveStudentProfilesForResumeAnalytics() {
 
 export async function listStudentProfilesForTpo() {
   const [profiles, users] = await Promise.all([
-    (await getStudentProfilesCollection()).find({ userId: { $exists: true, $ne: '' } }).toArray(),
+    (await getStudentProfilesCollection()).find({ userId: { $exists: true, $ne: '' } },
+      { projection: { resumeAnalysis: 0, 'resume.resumeText': 0 } }).toArray(),
     (await getUsersCollection()).find(
       { role: { $in: ['STUDENT', null] } },
-      { projection: { _id: 1 } }
+      { projection: { _id: 1, email: 1, studentStatus: 1 } }
     ).toArray()
   ]);
   const profilesByUserId = new Map(profiles.map((profile) => [String(profile.userId), profile]));
   return users.map((user) => {
     const profile = profilesByUserId.get(String(user._id)) || {};
-    return { ...profile, userId: String(user._id), id: profile._id ? String(profile._id) : null };
+    return { ...profile, userId: String(user._id), id: profile._id ? String(profile._id) : null,
+      email: user.email, studentStatus: user.studentStatus ?? 'active' };
   });
 }
 

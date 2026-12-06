@@ -208,8 +208,11 @@ export type InAppNotification = {
   createdAt: string
 }
 
+export type StudentAccountStatus = 'active' | 'inactive' | 'removed'
 export type TpoStudent = {
   studentId: string
+  email: string
+  studentStatus: StudentAccountStatus
   fullName: string
   profilePhotoUrl: string | null
   branch: string
@@ -225,6 +228,12 @@ export type TpoStudent = {
   applicationCount: number
   applications: TpoApplication[]
 }
+
+export type TpoStudentDetail = TpoStudent & Pick<StudentProfile, 'phone' | 'college' | 'preferredRoles' | 'preferredLocations' | 'resume'> & {
+  statusChangedAt: string | null
+  statusChangedBy: string | null
+}
+export type StudentDirectoryEdit = Pick<StudentProfile, 'fullName' | 'phone' | 'college' | 'branch' | 'cgpa' | 'graduationYear' | 'backlogs' | 'skills'>
 
 export type TpoApplication = {
   id: string

@@ -1,6 +1,7 @@
 import { listCampusApplicationsForManagement } from './applicationService.js';
 import { listCampusJobsForManagement } from './jobService.js';
-import { listStudentProfilesForTpo, normalizeSocialLinks, profileCompletion } from './profileService.js';
+import { getStudentProfile, listStudentProfilesForTpo, normalizeSocialLinks, profileBranchLabel, profileCompletion, updateStudentProfile } from './profileService.js';
+import { getUsersCollection } from './database.js';
 import { uniqueSkills } from './skillNormalization.js';
 
 function numberOrNull(value) {
@@ -16,6 +17,8 @@ function placementStatus(applications) {
 function publicStudent(profile, applications = []) {
   return {
     studentId: String(profile.userId),
+    email: profile.email || '',
+    studentStatus: profile.studentStatus ?? 'active',
     fullName: String(profile.fullName || '').trim(),
     profilePhotoUrl: typeof profile.profilePhotoUrl === 'string' ? profile.profilePhotoUrl : null,
     branch: String(profile.branch || '').trim(),
@@ -43,14 +46,14 @@ function publicStudent(profile, applications = []) {
   };
 }
 
-function mapApplicationsByStudent(applications) {
+function studentsWithApplications(profiles, applications) {
   const byStudent = new Map();
   for (const application of applications) {
     const studentApplications = byStudent.get(application.studentId) || [];
     studentApplications.push(application);
     byStudent.set(application.studentId, studentApplications);
   }
-  return byStudent;
+  return profiles.map(profile => publicStudent(profile, byStudent.get(String(profile.userId)) || []));
 }
 
 function branchPlacement(students) {
@@ -96,8 +99,7 @@ export async function getTpoDataset() {
     listCampusJobsForManagement()
   ]);
   const applications = await listCampusApplicationsForManagement(drives);
-  const applicationsByStudent = mapApplicationsByStudent(applications);
-  const students = profiles.map((profile) => publicStudent(profile, applicationsByStudent.get(String(profile.userId)) || []));
+  const students = studentsWithApplications(profiles, applications);
   const studentsById = new Map(students.map((student) => [student.studentId, student]));
   return { students, applications: applications.map((application) => attachStudentToApplication(application, studentsById)), drives };
 }
@@ -130,14 +132,84 @@ export async function getTpoDashboard() {
   };
 }
 
-export async function getTpoStudents() {
-  const { students } = await getTpoDataset();
-  return students;
+function managementError(message, statusCode = 400, code = 'INVALID_STUDENT_REQUEST') {
+  return Object.assign(new Error(message), { statusCode, code });
+}
+
+const statuses = ['active', 'inactive', 'removed'];
+const studentRoles = { $in: ['STUDENT', null] };
+
+export async function getTpoStudents({ status = 'active', search = '', branch = '' } = {}) {
+  if (![...statuses, 'all'].includes(status) || typeof search !== 'string' || typeof branch !== 'string' ||
+      search.length > 200 || branch.length > 120) throw managementError('Invalid student directory filters.');
+  const [profiles, applications] = await Promise.all([listStudentProfilesForTpo(), listCampusApplicationsForManagement()]);
+  const students = studentsWithApplications(profiles, applications);
+  const term = search.trim().toLowerCase();
+  return students.filter(s => (status === 'all' || s.studentStatus === status) && (!branch || s.branch === branch)
+    && [s.fullName, s.email, s.branch, profileBranchLabel(s.branch), ...s.skills].join(' ').toLowerCase().includes(term));
+}
+
+async function studentAccount(studentId) {
+  if (typeof studentId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(studentId)) {
+    throw managementError('Invalid student ID.');
+  }
+  const users = await getUsersCollection();
+  const user = await users.findOne({ _id: studentId, role: studentRoles }, {
+    projection: { email: 1, studentStatus: 1, statusChangedAt: 1, statusChangedBy: 1 }
+  });
+  if (!user) throw managementError('That student was not found.', 404, 'STUDENT_NOT_FOUND');
+  return user;
 }
 
 export async function getTpoStudent(studentId) {
-  const students = await getTpoStudents();
-  return students.find((student) => student.studentId === String(studentId)) || null;
+  const user = await studentAccount(studentId);
+  const [profile, applications] = await Promise.all([
+    getStudentProfile({ id: studentId, email: user.email }), listCampusApplicationsForManagement(undefined, studentId)
+  ]);
+  return { ...publicStudent({ ...profile, skills: [...profile.skills, ...profile.legacySkills], userId: studentId, studentStatus: user.studentStatus }, applications),
+    phone: profile.phone, college: profile.college, preferredRoles: profile.preferredRoles, preferredLocations: profile.preferredLocations,
+    projects: profile.projects, resume: profile.resume, statusChangedAt: user.statusChangedAt ?? null,
+    statusChangedBy: user.statusChangedBy ?? null };
+}
+
+export async function editTpoStudent(studentId, input) {
+  const user = await studentAccount(studentId);
+  const textLimits = { fullName: 120, phone: 30, college: 160, branch: 120 };
+  const numericFields = ['cgpa', 'backlogs', 'graduationYear'];
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.keys(input).length) throw managementError('Choose at least one profile field to edit.');
+  for (const [field, value] of Object.entries(input)) {
+    if (Object.hasOwn(textLimits, field)) {
+      if (typeof value !== 'string' || value.trim().length > textLimits[field]) throw managementError(`Invalid value for ${field}.`);
+    } else if (numericFields.includes(field)) {
+      if (value !== null && (typeof value !== 'number' || !Number.isFinite(value))) throw managementError(`Provide a number or a blank value for ${field}.`);
+    } else if (field === 'skills') {
+      if (!Array.isArray(value) || value.length > 50 || value.some(s => typeof s !== 'string' || !s.trim() || s.length > 80)) {
+        throw managementError('Choose up to 50 skills from the catalog.');
+      }
+    } else throw managementError('Only directory profile fields can be edited.');
+  }
+  await updateStudentProfile({ id: studentId, email: user.email }, input);
+  return { studentId, saved: true };
+}
+
+export async function changeStudentStatus(studentId, input, actorId) {
+  const user = await studentAccount(studentId);
+  if (!input || input.confirmed !== true || !statuses.includes(input.status) || !statuses.includes(input.expectedStatus)
+    || Object.keys(input).some(k => !['status', 'expectedStatus', 'confirmed'].includes(k))) {
+    throw managementError('Confirm the requested account status change.');
+  }
+  const current = user.studentStatus ?? 'active';
+  if (current === input.status) return { studentId, studentStatus: current };
+  const conflict = () => managementError('The account status has changed. Refresh the directory before continuing.', 409, 'STUDENT_STATUS_CONFLICT');
+  if (current !== input.expectedStatus) throw conflict();
+  if (current === 'removed' && input.status === 'inactive') throw managementError('Reactivate a removed student to restore directory access.');
+  const users = await getUsersCollection();
+  const result = await users.updateOne({ _id: studentId, role: studentRoles, studentStatus: user.studentStatus ?? null }, {
+    $set: { studentStatus: input.status, statusChangedAt: new Date().toISOString(), statusChangedBy: actorId },
+    $inc: { sessionVersion: 1 }
+  });
+  if (!result.matchedCount && (await studentAccount(studentId)).studentStatus !== input.status) throw conflict();
+  return { studentId, studentStatus: input.status };
 }
 
 export async function getTpoApplications() {

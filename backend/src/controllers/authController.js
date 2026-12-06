@@ -18,7 +18,7 @@ function validateCredentials(email, password) {
   }
 }
 
-function sessionResponse(user, token) {
+function sessionResponse({ sessionVersion, ...user }, token) {
   return { user, token };
 }
 

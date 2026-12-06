@@ -1,6 +1,6 @@
 import type { CareerAnalysis, CareerHistoryDetail, CareerHistorySummary, InstantPlanDurationHours, InstantSkillPlan, LearningResource, ResumeData } from '../types/career'
 import type { CareerRoadmap, RoadmapEvidence, RoadmapSummary, RoadmapEvidenceMode } from '../types/careerRoadmap'
-import type { ApplicationTrackingResult, DriveAnalytics, InAppNotification, JdAnalysis, LegacyResumeItem, PlacementApplication, PlacementJob, ProfileCompletion, StudentAnalysisSource, StudentProfile, TpoApplication, TpoDashboard, TpoNotification, TpoStudent } from '../types/placement'
+import type { ApplicationTrackingResult, DriveAnalytics, InAppNotification, JdAnalysis, LegacyResumeItem, PlacementApplication, PlacementJob, ProfileCompletion, StudentAccountStatus, StudentAnalysisSource, StudentDirectoryEdit, StudentProfile, TpoApplication, TpoDashboard, TpoNotification, TpoStudent, TpoStudentDetail } from '../types/placement'
 import { clearAuthSession, getAuthToken } from './auth'
 import { readActiveList, readDashboard, readHistory, readResult, readSession, readStoredSession, readTopics } from './preparationResponses'
 
@@ -314,12 +314,27 @@ export function getTpoDashboard() {
   return request<TpoDashboard>('/tpo/dashboard')
 }
 
-export function getTpoStudents() {
-  return request<{ items: TpoStudent[] }>('/tpo/students').then((result) => result.items || [])
+export function getTpoStudents(status: StudentAccountStatus | 'all' = 'active') {
+  return request<{ items: TpoStudent[] }>(`/tpo/students?status=${status}`).then(result => {
+    if (!Array.isArray(result?.items)) throw new Error('The directory returned an incomplete student list.')
+    return result.items
+  })
 }
 
 export function getTpoStudent(studentId: string) {
-  return request<TpoStudent>(`/tpo/students/${encodeURIComponent(studentId)}`)
+  return request<TpoStudentDetail>(`/tpo/students/${encodeURIComponent(studentId)}`)
+}
+
+export function editDirectoryStudent(id: string, fields: Partial<StudentDirectoryEdit>) {
+  return request<{ saved: boolean }>(`/tpo/students/${encodeURIComponent(id)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields)
+  })
+}
+
+export function setDirectoryStudentStatus(id: string, status: StudentAccountStatus, expectedStatus: StudentAccountStatus) {
+  return request<{ studentStatus: StudentAccountStatus }>(`/tpo/students/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, expectedStatus, confirmed: true })
+  })
 }
 
 export function getTpoApplications() {

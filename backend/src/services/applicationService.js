@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { getApplicationsCollection } from './database.js';
-import { findJob, jobSourceTypes, listCampusJobsForManagement, safeApplicationUrl } from './jobService.js';
+import { getApplicationsCollection, getJobsCollection } from './database.js';
+import { findJob, jobSourceTypes, publicJob, safeApplicationUrl } from './jobService.js';
 
 const require = createRequire(import.meta.url);
 export const applicationStatuses = require('../../../shared/applicationStatuses.json');
@@ -98,14 +98,23 @@ export async function listCampusApplicationStatuses(jobId) {
   ).toArray());
 }
 
-export async function listCampusApplicationsForManagement(managedJobs) {
-  const [records, jobs] = await Promise.all([
-    (await getApplicationsCollection()).find(
-      { $or: [{ hiringType: jobSourceTypes.ON_CAMPUS }, { hiringType: { $exists: false } }] },
-      { projection: { _id: 1, userId: 1, jobId: 1, status: 1, appliedAt: 1, updatedAt: 1 } }
-    ).sort({ updatedAt: -1 }).toArray(),
-    Array.isArray(managedJobs) ? managedJobs : listCampusJobsForManagement()
-  ]);
+async function campusDrivesForHistory(records) {
+  if (!records.length) return [];
+  const jobIds = [...new Set(records.map(record => record.jobId))];
+  // Include genuine drives from before sourceType existed without migrating records during a directory read.
+  const drives = await (await getJobsCollection()).find({
+    _id: { $in: jobIds },
+    $or: [{ sourceType: jobSourceTypes.ON_CAMPUS }, { sourceType: { $exists: false }, createdBy: { $ne: 'system' } }]
+  }).toArray();
+  return drives.map(publicJob);
+}
+
+export async function listCampusApplicationsForManagement(managedJobs, studentId) {
+  const records = await (await getApplicationsCollection()).find(
+    { ...(studentId && { userId: studentId }), $or: [{ hiringType: jobSourceTypes.ON_CAMPUS }, { hiringType: { $exists: false } }] },
+    { projection: { _id: 1, userId: 1, jobId: 1, status: 1, appliedAt: 1, updatedAt: 1 } }
+  ).sort({ updatedAt: -1 }).toArray();
+  const jobs = managedJobs ?? await campusDrivesForHistory(records);
   const jobsById = new Map(jobs.map((job) => [job.id, job]));
   return records.map((record) => ({
     id: String(record._id),

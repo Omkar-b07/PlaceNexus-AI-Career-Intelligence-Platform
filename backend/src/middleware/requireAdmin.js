@@ -1,5 +1,5 @@
 function authorizationError() {
-  const error = new Error('Only TPO or administrator accounts can manage campus jobs.');
+  const error = new Error('This action requires a TPO or administrator account.');
   error.statusCode = 403;
   error.code = 'ADMIN_ACCESS_REQUIRED';
   return error;

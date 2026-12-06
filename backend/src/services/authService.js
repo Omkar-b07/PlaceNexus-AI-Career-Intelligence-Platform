@@ -31,7 +31,14 @@ function userRole(value) {
 }
 
 function publicUser(user) {
+  if (userRole(user.role) === 'STUDENT' && user.studentStatus != null && user.studentStatus !== 'active') {
+    throw authError('This student account is inactive. Contact your placement office.', 401, 'STUDENT_INACTIVE');
+  }
   return { id: String(user._id), email: user.email, role: userRole(user.role), createdAt: user.createdAt };
+}
+
+function signInUser(user) {
+  return { ...publicUser(user), sessionVersion: user.sessionVersion || 0 };
 }
 
 function getGoogleClientId() {
@@ -196,7 +203,7 @@ export async function authenticateUser(email, password) {
   if (!user || !(await passwordMatches(password, user.passwordHash))) {
     throw authError('Email or password is incorrect.', 401, 'INVALID_CREDENTIALS');
   }
-  return publicUser(user);
+  return signInUser(user);
 }
 
 export async function authenticateGoogleUser(credential) {
@@ -220,23 +227,25 @@ export async function authenticateGoogleUser(credential) {
   let user = await users.findOne({ googleSubject: payload.sub });
 
   if (user) {
+    const signedIn = signInUser(user);
     if (user.email !== email) {
       const accountUsingEmail = await users.findOne({ email, _id: { $ne: user._id } });
       if (accountUsingEmail) throw authError('That Google account is already linked to another PlaceX account.', 409, 'GOOGLE_ACCOUNT_CONFLICT');
       await users.updateOne({ _id: user._id }, { $set: { email } });
       user.email = email;
     }
-    return publicUser(user);
+    return { ...signedIn, email };
   }
 
   user = await users.findOne({ email });
   if (user) {
+    const signedIn = signInUser(user);
     if (user.googleSubject && user.googleSubject !== payload.sub) {
       throw authError('That email is already linked to another Google account.', 409, 'GOOGLE_ACCOUNT_CONFLICT');
     }
     await users.updateOne({ _id: user._id }, { $set: { googleSubject: payload.sub } });
     user.googleSubject = payload.sub;
-    return publicUser(user);
+    return signedIn;
   }
 
   const newUser = {
@@ -262,6 +271,7 @@ export async function createSession(user) {
     sub: user.id,
     email: user.email,
     role: user.role,
+    version: user.sessionVersion || 0,
     exp: Math.floor(Date.now() / 1000) + tokenLifetimeSeconds
   };
   const encodedPayload = encodePayload(payload);
@@ -292,5 +302,9 @@ export async function getSessionUser(token) {
   const users = await getUsersCollection();
   const user = await users.findOne({ _id: payload.sub, email: payload.email });
   if (!user) throw authError('Your account is no longer available.', 401, 'INVALID_SESSION');
-  return publicUser(user);
+  const current = publicUser(user);
+  if ((payload.version ?? 0) !== (user.sessionVersion ?? 0)) {
+    throw authError('Please sign in again to continue.', 401, 'INVALID_SESSION');
+  }
+  return current;
 }
