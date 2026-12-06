@@ -1,142 +1,141 @@
-import { useEffect, useState } from 'react'
-import { LoaderCircle, MessageSquareText, Play, RotateCcw, Target, UsersRound } from 'lucide-react'
-import { createPrepSession, evaluatePrepAnswer, getPrepDashboard, getPrepHistory, getPrepTopics, savePrepSessionAnswers, submitPrepSession, type PrepDashboard, type PrepHistoryItem, type PrepSession } from '../services/api'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { MessageSquareText, Play, Target, UsersRound } from 'lucide-react'
+import { ApiRequestError, createPrepSession, evaluatePrepAnswer, getPrepSession, savePrepPosition, savePrepSessionAnswers, submitPrepSession, type PrepResult, type PrepSession } from '../services/api'
+import { PreparationCount, PreparationFilters, usePreparationConfiguration } from './PreparationFilters'
+import { PreparationHistory, PreparationRecovery, PreparationStatus } from './PreparationRecovery'
+import { getStoredSession } from '../services/auth'
+import { usePreparationHome, usePreparationLeaveWarning, usePreparationResume } from '../hooks/usePreparationResume'
 
-type Feedback = { isCorrect: boolean | null; referenceAnswer: string; explanation: string; feedback: Record<string, unknown>; source: string }
+import { InterviewSession } from './interviewSession'
+import { InterviewFeedback, InterviewReview } from './InterviewReview'
+
+const interviewApi = { save: savePrepSessionAnswers, evaluate: evaluatePrepAnswer, submit: submitPrepSession, position: savePrepPosition, retrieve: getPrepSession }
+
+function ActiveInterview({ run, onBack, onCompleted, history }: { run: InterviewSession; onBack: () => void; onCompleted: (id: string) => void; history: ReturnType<typeof usePreparationHome>['history'] }) {
+  const draft = useSyncExternalStore(run.subscribe, run.getSnapshot)
+  usePreparationLeaveWarning(() => run.unsaved)
+  useEffect(() => {
+    run.enableAutosave()
+    const flush = () => { void run.flushDraft() }
+    window.addEventListener('pagehide', flush)
+    return () => { window.removeEventListener('pagehide', flush); run.leave() }
+  }, [run])
+  useEffect(() => { if (draft.result) onCompleted(draft.result.sessionId) }, [draft.result, onCompleted])
+  useEffect(() => {
+    if (!run.awaitingFeedback || draft.error) return
+    const poll = window.setInterval(() => void run.checkFeedback(), 1500)
+    return () => window.clearInterval(poll)
+  }, [run, run.awaitingFeedback, draft.error])
+  const { session } = run
+  if (draft.result) return <><InterviewReview session={session} result={draft.result} onBack={onBack} /><PreparationStatus resource={history} name="history" /></>
+  const question = session.questions[draft.index]
+  const answer = draft.answers[question.id] ?? ''
+  return <section className="prep-page">
+    <div className="feature-intro">
+      <p className="eyebrow">MOCK INTERVIEW</p>
+      <h1>Practice with a clear, <em>constructive loop.</em></h1>
+    </div>
+    <section className="single-panel prep-session">
+      <div className="prep-session-head">
+        <span>Question {draft.index + 1} of {session.questions.length}</span>
+        <span>{question.category} · {question.topic}</span>
+      </div>
+      <h2>{question.question}</h2>
+      {question.type === 'mcq' ? <div className="prep-options">
+        {question.options.map(option => <button type="button" key={option} disabled={draft.completing || run.moving}
+          aria-pressed={answer === option} className={answer === option ? 'active' : ''} onClick={() => run.edit(option)}>{option}</button>)}
+      </div> : <textarea className="prep-answer" aria-label="Your interview answer" disabled={draft.completing || run.moving}
+        value={answer} onChange={event => run.edit(event.target.value)}
+        placeholder={question.category === 'HR Interview' ? 'Write a personal, evidence-based answer...' : 'Explain your approach and trade-offs...'} />}
+      <button className="primary-button" disabled={run.awaitingFeedback || !answer.trim() || !!draft.pending || !!draft.feedback || draft.completing}
+        onClick={() => void run.evaluate()}>{run.awaitingFeedback || draft.pending ? 'Evaluating…' : 'Evaluate answer'}</button>
+      {run.awaitingFeedback && <p role="status">Retrieving the evaluation already in progress.</p>}
+      {run.awaitingFeedback && draft.error && <button className="secondary-button" onClick={() => void run.checkFeedback()}>Retry feedback retrieval</button>}
+      {run.unsaved && <p role="status">{draft.error ? 'Draft has unsaved changes.' : 'Saving draft…'}</p>}
+      {draft.error && run.unsaved && <div className="prep-nav">
+        <button className="secondary-button" onClick={() => void run.flushDraft()}>Retry saving draft</button>
+        <button className="secondary-button" onClick={() => { run.leave(false); onBack() }}>Discard unsaved edits and return</button>
+      </div>}
+      {draft.error && <p className="prep-save-error" role="alert">{draft.error}</p>}
+      {draft.feedback && <InterviewFeedback evaluation={draft.feedback} />}
+      <div className="prep-nav">
+        <button className="secondary-button" disabled={draft.completing || run.moving} onClick={async () => { if (await run.flushDraft()) onBack() }}>Save and return</button>
+        {draft.index < session.questions.length - 1
+          ? <button className="secondary-button" disabled={!draft.feedback || run.moving} onClick={() => void run.next()}>Next question</button>
+          : <button className="primary-button" disabled={!draft.feedback || !!draft.pending || draft.completing}
+            onClick={() => void run.complete()}>{draft.completing ? 'Completing…' : 'Complete interview'}</button>}
+      </div>
+    </section>
+  </section>
+}
 
 export default function InterviewPrep() {
-  const [dashboard, setDashboard] = useState<PrepDashboard | null>(null)
-  const [history, setHistory] = useState<PrepHistoryItem[]>([])
-  const [topics, setTopics] = useState<string[]>([])
-  const [category, setCategory] = useState('Technical Interview')
-  const [topic, setTopic] = useState('')
-  const [difficulty, setDifficulty] = useState('Beginner')
-  const [count, setCount] = useState(5)
-  const [session, setSession] = useState<PrepSession | null>(null)
-  const [index, setIndex] = useState(0)
-  const [answer, setAnswer] = useState('')
-  const [mcqAnswers, setMcqAnswers] = useState<Record<string, string>>({})
-  const [submittedAnswers, setSubmittedAnswers] = useState<Record<string, string>>({})
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const [loading, setLoading] = useState(true)
+  return <InterviewPreparation key={getStoredSession()?.user.id ?? 'student'} />
+}
+
+function InterviewPreparation() {
+  const home = usePreparationHome('interview')
+  const builder = usePreparationConfiguration('interview', home.topics.data?.availability)
+  const dashboard = home.dashboard.data
+  const recommendations = (dashboard?.recommendedTopics ?? []).filter(builder.hasTopic)
+  const [run, setRun] = useState<InterviewSession | null>(null)
+  const [review, setReview] = useState<{ session: PrepSession; result: PrepResult } | null>(null)
+  const opening = useRef(false)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-
-  const reload = () => {
-    setLoading(true)
-    setError('')
-    Promise.all([getPrepDashboard('interview'), getPrepTopics('interview'), getPrepHistory('interview')])
-      .then(([dashboardData, topicData, items]) => {
-        setDashboard(dashboardData)
-        setTopics(topicData.topics)
-        setHistory(items)
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load interview preparation.'))
-      .finally(() => setLoading(false))
-  }
-
-  useEffect(reload, [])
+  const resume = usePreparationResume('interview')
+  const refreshHistory = home.history.reload, refreshDashboard = home.dashboard.reload
+  const rememberResult = resume.rememberResult
+  const onCompleted = useCallback((id: string) => { rememberResult(id); void refreshHistory(); void refreshDashboard() }, [rememberResult, refreshHistory, refreshDashboard])
 
   const start = async () => {
+    if (!builder.canStart || !resume.canStart) return
+    builder.setMessage('')
+    if (opening.current) return
+    opening.current = true
     setLoading(true)
     setError('')
-    setFeedback(null)
+    setReview(null)
     try {
-      const created = await createPrepSession('interview', {
-        mode: 'mock', category, topic: topic || undefined, difficulty,
-        durationSeconds: 25 * 60, questionCount: count
+      const session = await createPrepSession('interview', {
+        mode: 'mock', category: builder.category, topic: builder.topic || undefined, difficulty: builder.difficulty || undefined,
+        questionCount: builder.count, afterSessionId: resume.afterSessionId
       })
-      setSession(created)
-      setIndex(0)
+      setRun(new InterviewSession(session, interviewApi))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start mock interview.')
+      if (err instanceof ApiRequestError && err.code === 'PREPARATION_SIZE_UNAVAILABLE') {
+        builder.setMessage(err.message)
+        void home.topics.reload()
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to start mock interview.')
+        resume.retry()
+      }
     } finally {
+      opening.current = false
       setLoading(false)
     }
   }
 
-  const evaluate = async () => {
-    if (!session) return
-    const question = session.questions[index]
-    const selectedAnswer = question.type === 'mcq' ? mcqAnswers[question.id] || '' : answer
+  const openSession = async (id: string) => {
+    if (opening.current) return
+    opening.current = true
+    setLoading(true)
     setError('')
     try {
-      await savePrepSessionAnswers('interview', session.id, { [question.id]: selectedAnswer })
-      setSubmittedAnswers((current) => ({ ...current, [question.id]: selectedAnswer }))
-      const response = await evaluatePrepAnswer('interview', question.id, selectedAnswer)
-      setFeedback(response)
+      const session = await getPrepSession('interview', id)
+      if (session.result) { rememberResult(id); setReview({ session, result: session.result }) }
+      else setRun(new InterviewSession(session, interviewApi, session))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to evaluate this answer.')
-    }
-  }
-
-  const next = () => {
-    setFeedback(null)
-    setAnswer('')
-    if (session && index < session.questions.length - 1) setIndex((value) => value + 1)
-  }
-
-  const finish = async () => {
-    if (!session) return
-    setLoading(true)
-    try {
-      await submitPrepSession('interview', session.id, { answers: submittedAnswers, elapsedSeconds: 15 * 60 })
-      setSession(null)
-      reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to complete mock interview.')
+      setError(err instanceof Error ? err.message : 'Unable to open this interview.')
     } finally {
+      opening.current = false
       setLoading(false)
     }
   }
 
-  if (session) {
-    const question = session.questions[index]
-    const canEvaluate = question.type === 'mcq' ? Boolean(mcqAnswers[question.id]) : Boolean(answer.trim())
-    return (
-      <section className="prep-page">
-        <div className="feature-intro">
-          <p className="eyebrow">MOCK INTERVIEW</p>
-          <h1>Practice with a clear, <em>constructive loop.</em></h1>
-        </div>
-        <section className="single-panel prep-session">
-          <div className="prep-session-head">
-            <span>Question {index + 1} of {session.questions.length}</span>
-            <span>{question.category} · {question.topic}</span>
-          </div>
-          <h2>{question.question}</h2>
-          {question.type === 'mcq' ? (
-            <div className="prep-options">
-              {question.options.map((option) => (
-                <button type="button" className={mcqAnswers[question.id] === option ? 'active' : ''} onClick={() => setMcqAnswers((current) => ({ ...current, [question.id]: option }))} key={option}>{option}</button>
-              ))}
-            </div>
-          ) : (
-            <textarea className="prep-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder={category === 'HR Interview' ? 'Write a personal, evidence-based answer...' : 'Explain your approach and trade-offs...'} />
-          )}
-          <button className="primary-button" disabled={!canEvaluate} onClick={() => void evaluate()}>Evaluate answer</button>
-          {error && <p className="prep-save-error" role="alert">{error}</p>}
-          {feedback && (
-            <aside className="prep-feedback">
-              <p className="eyebrow">{feedback.source}</p>
-              {feedback.isCorrect !== null && <b>{feedback.isCorrect ? 'Correct' : 'Needs review'} · Reference: {feedback.referenceAnswer}</b>}
-              <p>{feedback.explanation}</p>
-              {Object.entries(feedback.feedback).map(([key, value]) => (
-                Array.isArray(value) ? (
-                  <div key={key}><strong>{key}</strong><ul>{value.map((item) => <li key={String(item)}>{String(item)}</li>)}</ul></div>
-                ) : (
-                  <p key={key}><strong>{key}: </strong>{String(value)}</p>
-                )
-              ))}
-            </aside>
-          )}
-          <div className="prep-nav">
-            {feedback && index < session.questions.length - 1 && <button className="secondary-button" onClick={next}>Next question</button>}
-            {feedback && index === session.questions.length - 1 && <button className="primary-button" onClick={() => void finish()}>Complete interview</button>}
-          </div>
-        </section>
-      </section>
-    )
-  }
+  const back = () => { setRun(null); setReview(null); setError(''); resume.retry(); void home.history.reload(); void home.dashboard.reload() }
+  if (run) return <ActiveInterview key={run.session.id} run={run} onBack={back} onCompleted={onCompleted} history={home.history} />
+  if (review) return <InterviewReview {...review} onBack={back} />
 
   const categories: { name: string; icon: typeof Target }[] = [
     { name: 'Technical Interview', icon: Target },
@@ -152,12 +151,11 @@ export default function InterviewPrep() {
         <h1>Practice the questions that <em>shape opportunities.</em></h1>
         <p>Build technical, HR, group discussion, and resume/project interview confidence.</p>
       </div>
-      {loading ? (
-        <div className="prep-state"><LoaderCircle className="spin" size={28} /><p>Loading interview preparation…</p></div>
-      ) : error ? (
-        <div className="prep-state error"><h2>Couldn’t load interview preparation.</h2><p>{error}</p><button className="secondary-button" onClick={reload}>Try again</button></div>
-      ) : (
-        <>
+      <PreparationRecovery recovery={resume} busy={loading} open={id => void openSession(id)} />
+      {error && <p className="prep-notice" role="alert">{error}</p>}
+      {loading && <p role="status">Opening interview…</p>}
+      <PreparationStatus resource={home.dashboard} name="dashboard" />
+      {dashboard && <>
           <section className="prep-stat-grid">
             {[
               ['Preparation progress', `${dashboard?.overallProgress || 0}%`, 'Completed practice'],
@@ -172,45 +170,32 @@ export default function InterviewPrep() {
           <section className="prep-category-counts" aria-label="Interview questions by category">
             {Object.entries(dashboard?.categoryCounts || {}).map(([name, count]) => <article key={name}><span>{name}</span><b>{count}</b></article>)}
           </section>
+          </>}
           <section className="prep-layout">
             <div className="single-panel prep-builder">
               <p className="eyebrow">CHOOSE PRACTICE</p>
               <div className="prep-category-grid">
                 {categories.map((item) => {
                   const Icon = item.icon
-                  return <button type="button" className={category === item.name ? 'active' : ''} onClick={() => { setCategory(item.name); setTopic('') }} key={item.name}><Icon size={18} /><span>{item.name}</span></button>
+                  return <button type="button" className={builder.category === item.name ? 'active' : ''} onClick={() => builder.selectCategory(item.name)} key={item.name}><Icon size={18} /><span>{item.name}</span></button>
                 })}
               </div>
               <div className="prep-builder-row">
-                <label>Topic<select value={topic} onChange={(event) => setTopic(event.target.value)}><option value="">Recommended mixed topics</option>{topics.map((item) => <option value={item} key={item}>{item}</option>)}</select></label>
-                <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
-                <label>Questions<select value={count} onChange={(event) => setCount(Number(event.target.value))}>{[3,5,8,10].map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
+                <PreparationFilters builder={builder} />
               </div>
-              <button className="primary-button" disabled={!dashboard?.availableQuestions} onClick={() => void start()}><Play size={15} /> Start mock interview</button>
-              {!dashboard?.availableQuestions && <p className="prep-empty">No reviewed interview questions are available yet.</p>}
+              <PreparationStatus resource={home.topics} name="topics" />
+              {home.topics.data && <PreparationCount builder={builder} />}
+              {builder.message && <p role="alert">{builder.message}</p>}
+              <button className="primary-button" disabled={!builder.canStart || !resume.canStart || loading || home.topics.loading || !!home.topics.error} onClick={() => void start()}><Play size={15} /> Start mock interview</button>
             </div>
-            <aside className="placement-card prep-sidebar">
+            {dashboard && home.topics.data && <aside className="placement-card prep-sidebar">
               <p className="eyebrow">RECOMMENDED TOPICS</p>
-              {dashboard?.recommendedTopics.length ? dashboard.recommendedTopics.map((item) => (
-                <button type="button" onClick={() => setTopic(item)} key={item}><Target size={15} /><span>{item}</span><strong>Practice</strong></button>
+              {recommendations.length ? recommendations.map((item) => (
+                <button type="button" onClick={() => builder.recommend(item)} key={item}><Target size={15} /><span>{item}</span><strong>Practice</strong></button>
               )) : <p>Complete a session to reveal your strongest and weakest interview areas.</p>}
-            </aside>
+            </aside>}
           </section>
-          <section className="single-panel prep-history">
-            <div className="prep-section-head">
-              <div><p className="eyebrow">RECENT ACTIVITY</p><h2>Mock interviews</h2></div>
-              <button className="secondary-button" onClick={reload}><RotateCcw size={14} /> Refresh</button>
-            </div>
-            {history.length ? (
-              <div className="prep-history-list">
-                {history.slice(0,8).map((item) => (
-                  <article key={item.id}><div><strong>{item.title}</strong><span>{item.mode} · {item.totalQuestions} questions</span></div><b>{item.accuracy === null ? '—' : `${item.accuracy}%`}</b><small>{item.completedAt ? new Date(item.completedAt).toLocaleDateString() : 'Completed'}</small></article>
-                ))}
-              </div>
-            ) : <p className="prep-empty">No completed interview practice yet.</p>}
-          </section>
-        </>
-      )}
+          <PreparationHistory history={home.history} busy={loading} lastResult={resume.lastResult} open={id => void openSession(id)} interview />
     </section>
   )
 }

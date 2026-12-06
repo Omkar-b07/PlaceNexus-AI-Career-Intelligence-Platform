@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireStudent } from '../middleware/requireStudent.js';
-import { createPrepSession, evaluatePrepAnswer, getGroupDiscussionResources, getPrepDashboard, getPrepHistory, getPrepPerformance, getPrepQuestions, getPrepTopics, savePrepSessionAnswers, submitPrepSession } from '../controllers/preparationController.js';
+import { getActivePrepSessions, savePrepPosition, createPrepSession, evaluatePrepAnswer, getGroupDiscussionResources, getPrepDashboard, getPrepHistory, getPrepPerformance, getPrepQuestions, getPrepSession, getPrepTopics, savePrepSessionAnswers, submitPrepSession } from '../controllers/preparationController.js';
 
 const router = Router();
 router.use(requireStudent);
@@ -9,6 +9,9 @@ router.get('/performance', getPrepPerformance);
 router.get('/topics', getPrepTopics);
 router.get('/questions', getPrepQuestions);
 router.post('/sessions', createPrepSession);
+router.get('/sessions/active', getActivePrepSessions);
+router.get('/sessions/:sessionId', getPrepSession);
+router.post('/sessions/:sessionId/position', savePrepPosition);
 router.post('/sessions/:sessionId/answers', savePrepSessionAnswers);
 router.post('/sessions/:sessionId/complete', submitPrepSession);
 router.post('/sessions/:sessionId/submit', submitPrepSession);

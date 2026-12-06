@@ -2,6 +2,7 @@ import type { CareerAnalysis, CareerHistoryDetail, CareerHistorySummary, Instant
 import type { CareerRoadmap, RoadmapEvidence, RoadmapSummary, RoadmapEvidenceMode } from '../types/careerRoadmap'
 import type { ApplicationTrackingResult, DriveAnalytics, InAppNotification, JdAnalysis, LegacyResumeItem, PlacementApplication, PlacementJob, ProfileCompletion, StudentAnalysisSource, StudentProfile, TpoApplication, TpoDashboard, TpoNotification, TpoStudent } from '../types/placement'
 import { clearAuthSession, getAuthToken } from './auth'
+import { readActiveList, readDashboard, readHistory, readResult, readSession, readStoredSession, readTopics } from './preparationResponses'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
@@ -398,14 +399,18 @@ export type PrepDashboard = {
   totalQuestionsAttempted: number
   correctAnswers: number
   accuracy: number | null
-  averageTimePerQuestion: number
+  averageTimePerQuestion: number | null
   mockTestsCompleted: number
+  practiceSessionsCompleted: number
+  timedTestsCompleted: number
   overallProgress: number
   topicPerformance: { topic: string; attempted: number; correct: number; accuracy: number }[]
   recommendedTopics: string[]
   recentActivity: PrepHistoryItem[]
 }
 export type PrepHistoryItem = {
+  incorrect: number
+  unattempted: number
   id: string
   title: string
   mode: string
@@ -413,7 +418,7 @@ export type PrepHistoryItem = {
   correct: number
   attempted: number
   accuracy: number | null
-  elapsedSeconds: number
+  elapsedSeconds: number | null
   completedAt: string | null
 }
 export type PrepQuestion = {
@@ -432,29 +437,47 @@ export type PrepQuestion = {
   source: string
   verificationStatus: string
 }
-export type PrepSession = { id: string; mode: string; durationSeconds: number; questions: PrepQuestion[] }
+export type PrepSession = { id: string; mode: string; durationSeconds: number | null; questions: PrepQuestion[]; startedAt: string; deadlineAt: string | null; serverNow: string }
+export type StoredPrepSession = PrepSession & {
+  currentQuestionIndex?: number | null
+  status: 'active' | 'expired' | 'completed'
+  answers: Record<string, string>
+  answerVersions: Record<string, number>
+  evaluations?: Record<string, InterviewEvaluation>
+  pendingEvaluationIds?: string[]
+  result?: PrepResult
+}
+export type InterviewEvaluation = {
+  source: 'Reviewed answer key' | 'Gemini evaluation' | 'Deterministic fallback'
+  isCorrect: boolean | null
+  referenceAnswer: string
+  explanation: string
+  feedback: Record<string, unknown>
+}
 export type PrepResult = {
   sessionId: string
+  completionReason: 'expired' | 'submitted'
   total: number
   attempted: number
   correct: number
   incorrect: number
   unattempted: number
   accuracy: number | null
-  elapsedSeconds: number
-  averageTimePerQuestion: number
+  elapsedSeconds: number | null
+  averageTimePerQuestion: number | null
   weakTopics: string[]
   recommendedTopics: string[]
-  results: { questionId: string; answer: string | null; correctAnswer: string | null;   isCorrect: boolean | null; explanation: string; topic: string }[]
+  results: { questionId: string; question: string; answer: string | null; correctAnswer: string | null; isCorrect: boolean | null; explanation: string; topic: string; evaluation?: InterviewEvaluation }[]
 }
 
 export function getPrepDashboard(module: 'aptitude' | 'interview') {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<PrepDashboard>(`${path}/dashboard`)
+  return request<PrepDashboard>(`${path}/dashboard`).then(readDashboard)
 }
+export type PreparationAvailability = { category: string; topic: string; difficulty: string; count: number }
 export function getPrepTopics(module: 'aptitude' | 'interview') {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<{ categories: string[]; topics: string[] }>(`${path}/topics`)
+  return request<{ categories: string[]; topics: string[]; availability: PreparationAvailability[] }>(`${path}/topics`).then(readTopics)
 }
 export function getPrepQuestions(module: 'aptitude' | 'interview', filters: { category?: string; topic?: string; difficulty?: string; page?: number; limit?: number } = {}) {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
@@ -462,19 +485,36 @@ export function getPrepQuestions(module: 'aptitude' | 'interview', filters: { ca
   Object.entries(filters).forEach(([key, value]) => { if (value !== undefined && value !== '') params.set(key, String(value)) })
   return request<{ questions: PrepQuestion[]; pagination: { page: number; limit: number; total: number } }>(`${path}/questions?${params.toString()}`)
 }
-export function createPrepSession(module: 'aptitude' | 'interview', input: { mode: string; category?: string; topic?: string; difficulty?: string; questionCount: number; durationSeconds?: number }) {
+export function createPrepSession(module: 'aptitude' | 'interview', input: { mode: string; category?: string; topic?: string; difficulty?: string; questionCount: number; durationSeconds?: number; afterSessionId?: string }) {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<PrepSession>(`${path}/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+  return request<PrepSession>(`${path}/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }).then(s => readSession(s, module))
 }
-export function submitPrepSession(module: 'aptitude' | 'interview', sessionId: string, input: { answers: Record<string, string>; elapsedSeconds: number; markedForReview?: string[] }) {
+export type ActivePrepSession = { id: string; status: 'active' | 'expired'; mode: string; startedAt?: string; questionCount: number }
+export function getActivePrepSessions(module: 'aptitude' | 'interview') {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<PrepResult>(`${path}/sessions/${encodeURIComponent(sessionId)}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+  return request<{ items: ActivePrepSession[] }>(`${path}/sessions/active`, { cache: 'no-store' }).then(readActiveList)
 }
-export function savePrepSessionAnswers(module: 'aptitude' | 'interview', sessionId: string, answers: Record<string, string>) {
+export async function savePrepPosition(module: 'aptitude' | 'interview', id: string, index: number, previousIndex: number) {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<{ saved: number }>(`${path}/sessions/${encodeURIComponent(sessionId)}/answers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) })
+  const saved = await request<{ currentQuestionIndex: number }>(`${path}/sessions/${encodeURIComponent(id)}/position`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentQuestionIndex: index, previousIndex })
+  })
+  if (saved?.currentQuestionIndex !== index) throw new Error('Question position could not be confirmed. Please retry.')
 }
-export function completePrepSession(module: 'aptitude' | 'interview', sessionId: string, input: { answers?: Record<string, string>; elapsedSeconds: number; markedForReview?: string[] }) {
+type PrepCompletion = { answers?: Record<string, string>; answerVersions?: Record<string, number>; markedForReview?: string[]; requireEvaluatedAnswers?: boolean }
+
+export function submitPrepSession(module: 'aptitude' | 'interview', sessionId: string, input: PrepCompletion) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<PrepResult>(`${path}/sessions/${encodeURIComponent(sessionId)}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }).then(r => readResult(r, sessionId))
+}
+export function savePrepSessionAnswers(module: 'aptitude' | 'interview', sessionId: string, answers: Record<string, string>, answerVersions: Record<string, number>) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<{ saved: number; stale: string[] }>(`${path}/sessions/${encodeURIComponent(sessionId)}/answers`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers, answerVersions }) }).then(ack => {
+    if (!Number.isInteger(ack?.saved) || !Array.isArray(ack.stale) || !ack.stale.every(id => typeof id === 'string')) throw new Error('Answer save could not be confirmed. Please retry.')
+    return ack
+  })
+}
+export function completePrepSession(module: 'aptitude' | 'interview', sessionId: string, input: PrepCompletion) {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
   return request<PrepResult>(`${path}/sessions/${encodeURIComponent(sessionId)}/complete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
 }
@@ -487,9 +527,121 @@ export function getGroupDiscussionResources() {
 }
 export function getPrepHistory(module: 'aptitude' | 'interview') {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<{ items: PrepHistoryItem[] }>(`${path}/history`).then((result) => result.items)
+  return request<{ items: PrepHistoryItem[] }>(`${path}/history`).then(readHistory)
 }
-export function evaluatePrepAnswer(module: 'aptitude' | 'interview', questionId: string, answer: string) {
+export function getPrepSession(module: 'aptitude' | 'interview', sessionId: string) {
   const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
-  return request<{ isCorrect: boolean | null; referenceAnswer: string; explanation: string; feedback: Record<string, unknown>; source: string }>(`${path}/evaluate-answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ questionId, answer }) })
+  return request<StoredPrepSession>(`${path}/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' }).then(s => readStoredSession(s, sessionId, module))
+}
+export function evaluatePrepAnswer(module: 'aptitude' | 'interview', questionId: string, answer: string, sessionId?: string, answerVersion?: number) {
+  const path = module === 'aptitude' ? '/api/aptitude' : '/api/interview-prep'
+  return request<InterviewEvaluation>(`${path}/evaluate-answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ questionId, answer, sessionId, answerVersion }) })
+}
+
+export type IndustryDomain = {
+  id: string
+  title: string
+  description: string
+  focusAreas: string[]
+  accent: string
+  source: { sourceUrl: string; sourceTitle: string; publisher: string; verificationStatus: string; lastVerifiedAt: string | null }
+}
+
+export type IndustryAccess = {
+  branch: { id: string; label: string }
+  permittedDomains: { id: string; label: string }[]
+}
+
+export type IndustryJobRole = {
+  id: string
+  domain: { id: string; label: string }
+  title: string
+  description: string
+  responsibilities: string[]
+  requiredSkills: string[]
+  recommendedTopics: string[]
+  interviewTopics: string[]
+  preparationPath: { title: string; detail: string }[]
+  recommendedModules: string[]
+  source: { verificationStatus: string }
+}
+
+export type IndustryCompany = {
+  id: string
+  name: string
+  description: string
+  domains: { id: string; label: string }[]
+  relevantRoleIds: string[]
+  careerPageUrl: string
+  source: { sourceUrl: string; sourceTitle: string; publisher: string; verificationStatus: string; lastVerifiedAt: string | null }
+  availabilityNotice: string
+}
+
+export type IndustryCourseRecommendation = {
+  id: string
+  title: string
+  provider: string
+  instructor?: string
+  thumbnailUrl?: string
+  skills: string[]
+  matchedSkills: string[]
+  difficulty?: string
+  estimatedHours?: number | null
+  priceStatus?: 'FREE' | 'PAID' | 'UNVERIFIED'
+  price?: number | null
+  currency?: string | null
+  url: string
+  sourceUrl: string
+  sourceVerifiedAt: string | null
+  sourceVerificationStatus: 'VERIFIED_PAGE' | 'VERIFIED_LISTING_URL'
+  progress: 'saved' | 'in_progress' | 'completed' | null
+  relevance: 'HIGHLY_RELEVANT' | 'RELATED_DOMAIN' | 'JOB_ROLE_RECOMMENDED'
+  reason: string
+}
+
+export type CatalogPagination = { page: number; limit: number; total: number; totalPages: number }
+type CatalogFilters = { search?: string; domainId?: string; page?: number; limit?: number }
+
+function catalogQuery(filters: CatalogFilters) {
+  const params = new URLSearchParams()
+  Object.entries(filters).forEach(([key, value]) => { if (value !== undefined && value !== '') params.set(key, String(value)) })
+  return params.toString() ? `?${params.toString()}` : ''
+}
+
+export function getIndustryPreparationAccess() {
+  return request<IndustryAccess>('/api/industry-preparation/access')
+}
+
+export function getIndustryCourseRecommendations(roleId?: string) {
+  const query = roleId ? `?roleId=${encodeURIComponent(roleId)}` : ''
+  return request<{
+    branch: IndustryAccess['branch']
+    domains: IndustryAccess['permittedDomains']
+    selectedRole: { id: string; title: string; domain: { id: string; label: string } } | null
+    items: IndustryCourseRecommendation[]
+  }>(`/api/industry-preparation/recommended-courses${query}`)
+}
+
+export function getIndustryDomains(filters: CatalogFilters = {}) {
+  return request<{ industries: IndustryDomain[]; pagination: CatalogPagination; access: IndustryAccess }>(`/api/industry-preparation/industries${catalogQuery(filters)}`)
+}
+
+export function getIndustryDomain(industryId: string) {
+  return request<{ industry: IndustryDomain; jobRoles: IndustryJobRole[]; companies: IndustryCompany[]; access: IndustryAccess }>(`/api/industry-preparation/industries/${encodeURIComponent(industryId)}`)
+}
+
+export function getIndustryJobRoles(filters: CatalogFilters = {}) {
+  return request<{ jobRoles: IndustryJobRole[]; pagination: CatalogPagination; access: IndustryAccess }>(`/api/industry-preparation/job-roles${catalogQuery(filters)}`)
+}
+
+export function getIndustryJobRole(roleId: string) {
+  return request<{ role: IndustryJobRole; companies: IndustryCompany[]; access: IndustryAccess }>(`/api/industry-preparation/job-roles/${encodeURIComponent(roleId)}`)
+}
+
+export function getIndustryCompanies(filters: CatalogFilters = {}) {
+  return request<{ companies: IndustryCompany[]; pagination: CatalogPagination; access: IndustryAccess }>(`/api/industry-preparation/companies${catalogQuery(filters)}`)
+}
+
+export function getIndustryCompany(companyId: string) {
+  return request<{ company: IndustryCompany; jobRoles: IndustryJobRole[]; access: IndustryAccess }>(`/api/industry-preparation/companies/${encodeURIComponent(companyId)}`)
 }

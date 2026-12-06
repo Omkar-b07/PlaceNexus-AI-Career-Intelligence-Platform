@@ -5,6 +5,7 @@ import {
   generateCareerRoadmap,
   getOwnedCareerRoadmap,
   listResourceCatalog,
+  recommendIndustryCourses,
   saveResourceProgress,
   validateResourceCatalog,
   __test
@@ -13,6 +14,8 @@ import { certificationCatalog, courseCatalog } from '../src/services/careerResou
 import { resumeTextHash } from '../src/services/resumeAnalysisService.js';
 import { skillsMatch } from '../src/services/skillNormalization.js';
 import { roadmapGenerationLimit } from '../src/middleware/roadmapGenerationLimit.js';
+import { initialBranchDomainMappings } from '../src/services/industryPreparation/branchDomainCatalog.js';
+import { initialIndustryJobRoles } from '../src/services/industryPreparation/initialIndustryCatalog.js';
 
 const description = 'We need a frontend developer who builds accessible React applications and collaborates with API teams.';
 const jdAnalysis = {
@@ -476,7 +479,7 @@ test('validates catalog links, exposes unknown price honestly, and saves student
     }
   };
   const allCatalogCourses = await listResourceCatalog('student-1', 'courses', {}, collection);
-  assert.equal(allCatalogCourses.length, 23);
+  assert.equal(allCatalogCourses.length, 30);
   const mongoAliasCourses = await listResourceCatalog('student-1', 'courses', { skill: 'Mongo' }, collection);
   assert.ok(mongoAliasCourses.some((course) => course.id === 'udemy-mern-fullstack-guide'));
   const courses = await listResourceCatalog('student-1', 'courses', { budget: 'UNVERIFIED' }, collection);
@@ -495,14 +498,21 @@ test('validates catalog links, exposes unknown price honestly, and saves student
   const allLevelsCourses = await listResourceCatalog('student-1', 'courses', { difficulty: 'All Levels' }, collection);
   assert.ok(allLevelsCourses.length > 0);
   assert.equal(allLevelsCourses.every((course) => course.difficulty === 'All Levels'), true);
-  await saveResourceProgress('student-1', 'courses', 'the-odin-project-foundations', { status: 'completed' }, collection);
-  assert.equal(progress[0].userId, 'student-1');
-  assert.equal(progress[0].status, 'completed');
+  const resourceId = 'the-odin-project-foundations';
+  const readStatus = async (userId) =>
+    (await listResourceCatalog(userId, 'courses', {}, collection)).find((course) => course.id === resourceId).progress;
+  assert.equal(await readStatus('student-1'), null);
+  for (const status of ['saved', 'in_progress', 'completed']) {
+    await saveResourceProgress('student-1', 'courses', resourceId, { status }, collection);
+    assert.equal(await readStatus('student-1'), status);
+    assert.equal(await readStatus('student-2'), null);
+  }
+  assert.equal(progress.length, 1);
 });
 
 test('keeps verified Udemy listing URLs, unverified metadata, and certification records separate', () => {
   const udemyCourses = courseCatalog.filter((course) => course.provider === 'Udemy');
-  assert.equal(udemyCourses.length, 19);
+  assert.equal(udemyCourses.length, 26);
   assert.equal(new Set(courseCatalog.map((course) => course.id)).size, courseCatalog.length);
   assert.equal(validateResourceCatalog(courseCatalog), true);
   assert.equal(udemyCourses.every((course) => course.url.startsWith('https://www.udemy.com/course/')), true);
@@ -560,6 +570,83 @@ test('ranks course recommendations against selected-evidence JD skill gaps and a
     && course.matchedSkills.includes('Data Structures and Algorithms')));
 });
 
+test('industry recommendations rank role skills, include related topics, and only return verified Udemy records', () => {
+  const fullStackRole = {
+    id: 'full-stack-developer',
+    title: 'Full Stack Developer',
+    domain: { id: 'software-and-it', label: 'Software and IT' },
+    requiredSkills: ['React', 'Node.js', 'Express.js', 'MongoDB'],
+    recommendedTopics: ['REST API design']
+  };
+  const relatedRole = {
+    id: 'embedded-systems-engineer',
+    title: 'Embedded Systems Engineer',
+    domain: { id: 'electronics-and-embedded-systems', label: 'Electronics and Embedded Systems' },
+    requiredSkills: ['C++', 'Embedded Systems'],
+    recommendedTopics: ['Python']
+  };
+  const catalog = [
+    ...courseCatalog,
+    {
+      ...courseCatalog.find((course) => course.id === 'udemy-python-pro-bootcamp'),
+      id: 'unverified-python-course',
+      sourceVerificationStatus: 'UNVERIFIED_CANDIDATE'
+    }
+  ];
+
+  const fullStackCourses = recommendIndustryCourses(catalog, [fullStackRole], fullStackRole, 'Computer Science and Engineering');
+  assert.equal(fullStackCourses[0].id, 'udemy-mern-fullstack-guide');
+  assert.equal(fullStackCourses[0].relevance, 'JOB_ROLE_RECOMMENDED');
+  assert.match(fullStackCourses[0].reason, /React|Node\.js|MongoDB/);
+  assert.match(fullStackCourses[0].reason, /Full Stack Developer/);
+  assert.equal(new Set(fullStackCourses.map((course) => course.id)).size, fullStackCourses.length);
+  assert.equal(fullStackCourses.some((course) => course.id === 'unverified-python-course'), false);
+
+  const branchCourses = recommendIndustryCourses(courseCatalog, [relatedRole], null, 'Electronics and Computer Engineering');
+  const pythonCourse = branchCourses.find((course) => course.id === 'udemy-python-pro-bootcamp');
+  assert.equal(pythonCourse?.relevance, 'RELATED_DOMAIN');
+  assert.match(pythonCourse?.reason || '', /Python/);
+  assert.match(pythonCourse?.reason || '', /Electronics and Embedded Systems/);
+  assert.equal(branchCourses.every((course) => course.provider === 'Udemy'
+    && ['VERIFIED_PAGE', 'VERIFIED_LISTING_URL'].includes(course.sourceVerificationStatus)), true);
+});
+
+test('industry skill matching keeps CI/CD intact and expands slash and or alternatives', () => {
+  const cloudRole = initialIndustryJobRoles.find((role) => role.id === 'cloud-platform-engineer');
+  const githubActions = courseCatalog.find((course) => course.id === 'udemy-github-actions-complete-guide');
+  const cloudCourses = recommendIndustryCourses(courseCatalog, [cloudRole], cloudRole);
+  assert.ok(cloudCourses.find((course) => course.id === githubActions.id)?.matchedSkills.includes('CI/CD'));
+
+  const role = { title: 'Audit role', requiredSkills: ['ci / cd/MATLAB/Simulink or Python'], recommendedTopics: [] };
+  const variants = ['CI', 'CD', 'CI/CD', 'MATLAB', 'Simulink', 'Python'].map((skill) =>
+    ({ ...githubActions, id: skill, skills: [skill], roleKeywords: [] }));
+  const matches = recommendIndustryCourses(variants, [role], role);
+  assert.deepEqual(matches.map((item) => item.id).sort(), ['CI/CD', 'MATLAB', 'Python', 'Simulink']);
+  for (const item of matches) assert.deepEqual(item.matchedSkills, [item.id]);
+});
+
+test('verified course catalog covers every configured branch and exposes supported Udemy metadata', () => {
+  assert.equal(validateResourceCatalog(courseCatalog), true);
+
+  const branchIds = [...new Set(initialBranchDomainMappings.map(({ branchId }) => branchId))];
+  for (const branchId of branchIds) {
+    const permittedDomainIds = new Set(initialBranchDomainMappings
+      .filter((mapping) => mapping.branchId === branchId)
+      .map((mapping) => mapping.domainId));
+    const roles = initialIndustryJobRoles.filter((role) => permittedDomainIds.has(role.domainId));
+    assert.ok(roles.length > 0, `${branchId} must have configured job roles`);
+    assert.ok(recommendIndustryCourses(courseCatalog, roles, null, branchId).length > 0,
+      `${branchId} must have at least one verified course recommendation`);
+  }
+
+  const powerSystemsRole = initialIndustryJobRoles.find((role) => role.id === 'power-systems-engineer');
+  const electricalRecommendations = recommendIndustryCourses(courseCatalog, [powerSystemsRole], powerSystemsRole, 'Electrical Engineering');
+  const matlabCourse = electricalRecommendations.find((course) => course.id === 'udemy-matlab-simulink-electrical-engineering');
+  assert.ok(matlabCourse?.matchedSkills.includes('MATLAB'));
+  assert.ok(matlabCourse?.instructor);
+  assert.match(matlabCourse?.thumbnailUrl || '', /^https:\/\/img-c\.udemycdn\.com\//);
+});
+
 test('diagnoses empty and populated recommendation catalogs with exact candidate exclusions', () => {
   const target = { role: 'Full Stack Developer', jobDescription: 'Full Stack Developer role.' };
   const preferences = { budget: 'FREE', difficulty: 'Beginner', hoursPerWeek: 6 };
@@ -579,9 +666,9 @@ test('diagnoses empty and populated recommendation catalogs with exact candidate
     preferences,
     'course'
   );
-  assert.equal(populated.diagnostics.totalCatalogEntries, 23);
-  assert.equal(populated.diagnostics.activeCatalogEntries, 23);
-  assert.equal(populated.diagnostics.validCatalogEntries, 23);
+  assert.equal(populated.diagnostics.totalCatalogEntries, courseCatalog.length);
+  assert.equal(populated.diagnostics.activeCatalogEntries, courseCatalog.length);
+  assert.equal(populated.diagnostics.validCatalogEntries, courseCatalog.length);
   assert.ok(populated.diagnostics.counts.afterRelevance > 0);
   assert.ok(populated.recommendations.some((course) => course.matchedSkills.includes('MongoDB')));
   assert.ok(populated.diagnostics.normalizedCatalogSkillTags.includes('javascript'));

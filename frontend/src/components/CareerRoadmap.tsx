@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Award, BookOpen, Check, CheckCircle2, Circle, LoaderCircle, RefreshCcw, Sparkles } from 'lucide-react'
+import { AlertTriangle, Award, BookOpen, Check, Circle, LoaderCircle, RefreshCcw, Sparkles } from 'lucide-react'
+import { matchesSkillFilter } from '../../../shared/skillNormalization.mjs'
 import {
   generateCareerRoadmap,
   getDsaProblems,
@@ -43,7 +44,7 @@ export default function CareerRoadmap() {
   const [resourceBudget, setResourceBudget] = useState('ANY')
   const [resourceDifficulty, setResourceDifficulty] = useState('ANY')
   const [showAllCourses, setShowAllCourses] = useState(false)
-  const [resourceProgress, setResourceProgress] = useState<Record<string, string>>({})
+  const [resourceProgress, setResourceProgress] = useState<Record<string, string> | null>()
   const [dsaRecommendations, setDsaRecommendations] = useState<{ topic: string; problems: DsaProblem[] }[]>([])
   const [dsaError, setDsaError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -113,6 +114,7 @@ export default function CareerRoadmap() {
   useEffect(() => {
     if (!roadmap) return
     let active = true
+    setResourceProgress(undefined)
     Promise.all([getRecommendationCatalog('courses'), getRecommendationCatalog('certifications')])
       .then(([courses, certifications]) => {
         if (!active) return
@@ -123,7 +125,10 @@ export default function CareerRoadmap() {
         setResourceProgress(progress)
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load saved learning progress.')
+        if (active) {
+          setResourceProgress(null)
+          setError(err instanceof Error ? err.message : 'Unable to load saved learning progress.')
+        }
       })
     return () => { active = false }
   }, [roadmap?.id, roadmap?.roadmapVersion])
@@ -135,7 +140,7 @@ export default function CareerRoadmap() {
       return !providerFilter || query.includes(providerFilter.toLowerCase())
     })
     const skillMatches = providerMatches.filter((course) =>
-      !skillFilter || course.skills.some((skill) => skill.toLowerCase().includes(skillFilter.toLowerCase()))
+      matchesSkillFilter(course.skills, skillFilter)
     )
     const priceMatches = skillMatches.filter((course) =>
       resourceBudget === 'ANY' || !course.priceStatus || course.priceStatus === resourceBudget
@@ -147,7 +152,7 @@ export default function CareerRoadmap() {
       const reasons = []
       const query = `${course.title} ${course.provider}`.toLowerCase()
       if (providerFilter && !query.includes(providerFilter.toLowerCase())) reasons.push('provider/title filter')
-      if (skillFilter && !course.skills.some((skill) => skill.toLowerCase().includes(skillFilter.toLowerCase()))) reasons.push('skill filter')
+      if (!matchesSkillFilter(course.skills, skillFilter)) reasons.push('skill filter')
       if (resourceBudget !== 'ANY' && course.priceStatus && course.priceStatus !== resourceBudget) reasons.push('price filter')
       if (resourceDifficulty !== 'ANY' && course.difficulty && course.difficulty !== resourceDifficulty) reasons.push('difficulty filter')
       return reasons.length ? [{ title: course.title, reasons }] : []
@@ -164,7 +169,7 @@ export default function CareerRoadmap() {
     const certifications = roadmap?.certificationRecommendations || []
     return certifications.filter((certification) =>
       (!providerFilter || `${certification.name} ${certification.issuer}`.toLowerCase().includes(providerFilter.toLowerCase()))
-      && (!skillFilter || certification.skills.some((skill) => skill.toLowerCase().includes(skillFilter.toLowerCase())))
+      && matchesSkillFilter(certification.skills, skillFilter)
       && (resourceBudget === 'ANY' || !certification.costStatus || certification.costStatus === resourceBudget)
       && (resourceDifficulty === 'ANY' || !certification.difficulty || certification.difficulty === resourceDifficulty)
     )
@@ -468,13 +473,31 @@ export default function CareerRoadmap() {
                     {course.relatedTasks.length > 0 && <small>Supports: {course.relatedTasks.map((task) => `Week ${task.week}: ${task.title}`).join(' · ')}</small>}
                     <a href={course.url} target="_blank" rel="noreferrer">View course</a>
                     <small>{course.sourceVerificationStatus === 'VERIFIED_LISTING_URL' ? 'Direct URL verified from an official Udemy listing' : 'Course page verified'} · Last source check: {new Date(course.sourceVerifiedAt).toLocaleDateString()}</small>
-                    <div className="roadmap-resource-actions"><button type="button" disabled={pendingAction === course.id} onClick={() => void updateProgress('courses', course.id, resourceProgress[course.id] ? 'completed' : 'saved')}>{resourceProgress[course.id] === 'completed' ? <CheckCircle2 size={15} /> : <BookOpen size={15} />}{resourceProgress[course.id] === 'completed' ? 'Completed' : resourceProgress[course.id] === 'saved' ? 'Mark complete' : 'Save course'}</button></div>
+                    <div className="roadmap-resource-actions">
+                      {resourceProgress == null ? (
+                        <small>{resourceProgress === undefined ? 'Loading course progress…' : 'Course progress unavailable'}</small>
+                      ) : resourceProgress[course.id] ? (
+                        <label>Status
+                          <select aria-label={`Progress for ${course.title}`} value={resourceProgress[course.id]}
+                            disabled={Boolean(pendingAction)}
+                            onChange={(event) => void updateProgress('courses', course.id, event.currentTarget.value)}>
+                            <option value="saved">Saved</option>
+                            <option value="in_progress">In progress</option>
+                            <option value="completed">Completed</option>
+                          </select>
+                        </label>
+                      ) : (
+                        <button type="button" disabled={Boolean(pendingAction)} onClick={() => void updateProgress('courses', course.id, 'saved')}>
+                          <BookOpen size={15} /> Save course
+                        </button>
+                      )}
+                    </div>
                   </article>)}
                   {visibleCertifications.map((certification) => <article className="roadmap-resource" key={certification.id}>
                     <p className="eyebrow">CERTIFICATION · {certification.issuer}</p><h3>{certification.name}</h3><p>{certification.reason}</p><small>{certification.classification} · {certification.difficulty} · Exam cost {certification.costStatus.toLowerCase()} · Prerequisites {certification.prerequisiteStatus.toLowerCase()}</small>
                     {certification.relatedTasks.length > 0 && <small>Supports: {certification.relatedTasks.map((task) => `Week ${task.week}: ${task.title}`).join(' · ')}</small>}
                     <a href={certification.url} target="_blank" rel="noreferrer">View official issuer page</a><small>Last source check: {new Date(certification.sourceVerifiedAt).toLocaleDateString()}</small>
-                    <div className="roadmap-resource-actions"><label>Status<select aria-label={`Progress for ${certification.name}`} value={resourceProgress[certification.id] || 'interested'} disabled={pendingAction === certification.id} onChange={(event) => void updateProgress('certifications', certification.id, event.target.value)}><option value="interested">Interested</option><option value="preparing">Preparing</option><option value="completed">Completed</option><option value="obtained">Obtained</option></select></label></div>
+                    <div className="roadmap-resource-actions"><label>Status<select aria-label={`Progress for ${certification.name}`} value={resourceProgress?.[certification.id] || 'interested'} disabled={!resourceProgress || Boolean(pendingAction)} onChange={(event) => void updateProgress('certifications', certification.id, event.target.value)}><option value="interested">Interested</option><option value="preparing">Preparing</option><option value="completed">Completed</option><option value="obtained">Obtained</option></select></label></div>
                   </article>)}
                   {visibleCourses.length === 0 && <p className="roadmap-empty" role="status">
                     {activeResourceFilters.length > 0

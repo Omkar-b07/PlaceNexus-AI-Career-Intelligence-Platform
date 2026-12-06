@@ -6,7 +6,7 @@ import { requestGeminiJson } from './aiService.js';
 import { getCareerRoadmapsCollection, getStudentLearningProgressCollection, getStudentProfilesCollection } from './database.js';
 import { getStudentProfile } from './profileService.js';
 import { ensureResumeAnalysis, resumeAvailabilityState, resumeEvidenceSkills } from './resumeAnalysisService.js';
-import { normalizeSkill, skillsMatch, uniqueSkills } from './skillNormalization.js';
+import { matchesSkillFilter, normalizeSkill, skillsMatch, uniqueSkills } from './skillNormalization.js';
 import { certificationCatalog, courseCatalog } from './careerResourceCatalog.js';
 
 const allowedDurations = new Set([2, 4, 6, 8]);
@@ -107,6 +107,8 @@ export function validateResourceCatalog(catalog) {
     if ((item.difficulty !== undefined && item.difficulty !== null && typeof item.difficulty !== 'string')
       || (item.estimatedHours !== undefined && item.estimatedHours !== null
         && (!Number.isFinite(item.estimatedHours) || item.estimatedHours <= 0))
+      || (item.instructor !== undefined && (typeof item.instructor !== 'string' || item.instructor.length > 240))
+      || (item.thumbnailUrl !== undefined && typeof item.thumbnailUrl !== 'string')
       || (item.roleKeywords !== undefined && (!Array.isArray(item.roleKeywords)
         || item.roleKeywords.some((keyword) => typeof keyword !== 'string')))
       || (item.prerequisites !== undefined && (!Array.isArray(item.prerequisites)
@@ -123,6 +125,15 @@ export function validateResourceCatalog(catalog) {
     }
     if (url.protocol !== 'https:' || sourceUrl.protocol !== 'https:' || url.hostname !== sourceUrl.hostname) {
       throw roadmapError(`The recommendation catalog contains an unsafe or mismatched link for ${item.id}.`, 'RESOURCE_CATALOG_INVALID', 500);
+    }
+    if (item.thumbnailUrl !== undefined) {
+      let thumbnailUrl;
+      try { thumbnailUrl = new URL(item.thumbnailUrl); } catch {
+        throw roadmapError(`The recommendation catalog contains an invalid thumbnail for ${item.id}.`, 'RESOURCE_CATALOG_INVALID', 500);
+      }
+      if (thumbnailUrl.protocol !== 'https:' || thumbnailUrl.hostname !== 'img-c.udemycdn.com') {
+        throw roadmapError(`The recommendation catalog contains an unsafe thumbnail for ${item.id}.`, 'RESOURCE_CATALOG_INVALID', 500);
+      }
     }
     const priceStatus = item.priceStatus || item.costStatus || 'UNVERIFIED';
     if (!['FREE', 'PAID', 'UNVERIFIED'].includes(priceStatus)) {
@@ -427,6 +438,81 @@ function recommendedResources(catalog, gaps, target, preferences, kind, _weeks =
     console.info(`[career-roadmap] ${kind} recommendation diagnostics`, JSON.stringify(result.diagnostics));
   }
   return result.recommendations;
+}
+
+function roleSkillVariants(roles, field) {
+  return uniqueSkills(roles.flatMap((role) => Array.isArray(role[field]) ? role[field] : [])
+    // A slash separates alternatives unless it belongs to the skill CI/CD.
+    .flatMap((skill) => String(skill).replace(/\s*\/\s*/g, '/')
+      .split(/\s+or\s+|(?<!\bCI)\/|\/(?!CD\b)/i)));
+}
+
+function courseSkillMatches(course, skills) {
+  return skills.filter((skill) => (course.skills || []).some((courseSkill) => skillsMatch(courseSkill, skill)));
+}
+
+function roleMatchedSkills(course, role) {
+  return courseSkillMatches(course, [
+    ...roleSkillVariants([role], 'requiredSkills'),
+    ...roleSkillVariants([role], 'recommendedTopics')
+  ]);
+}
+
+export function recommendIndustryCourses(courses, roles, selectedRole = null, branchLabel = '') {
+  const relevantRoles = selectedRole ? [selectedRole] : roles;
+  if (!relevantRoles.length) return [];
+
+  const requiredSkills = roleSkillVariants(relevantRoles, 'requiredSkills');
+  const topicSkills = roleSkillVariants(relevantRoles, 'recommendedTopics')
+    .filter((skill) => !requiredSkills.some((required) => skillsMatch(required, skill)));
+  const targetRole = relevantRoles.map((role) => role.title).join(' ');
+  const target = {
+    role: targetRole,
+    jobDescription: relevantRoles.map((role) => [
+      role.title,
+      ...(role.requiredSkills || []),
+      ...(role.recommendedTopics || [])
+    ].join(' ')).join(' ')
+  };
+  const verifiedUdemyCourses = (Array.isArray(courses) ? courses : []).filter((course) =>
+    course.provider === 'Udemy'
+      && ['VERIFIED_PAGE', 'VERIFIED_LISTING_URL'].includes(course.sourceVerificationStatus)
+  );
+  const gaps = [
+    ...requiredSkills.map((skill) => ({ skill, priority: 'High' })),
+    ...topicSkills.map((skill) => ({ skill, priority: 'Medium' }))
+  ];
+  const preferences = { budget: 'ANY', difficulty: 'ANY' };
+  const rankedBySkills = recommendedResources(verifiedUdemyCourses, gaps, target, preferences, 'course');
+  const rankedByRole = recommendedResources(verifiedUdemyCourses, [], target, preferences, 'course');
+  const candidates = [...new Map([...rankedBySkills, ...rankedByRole].map((course) => [course.id, course])).values()]
+    .slice(0, 12);
+
+  return candidates.map((course) => {
+    const matchedRequiredSkills = courseSkillMatches(course, requiredSkills);
+    const matchedTopicSkills = courseSkillMatches(course, topicSkills);
+    const matchedSkills = uniqueSkills([...matchedRequiredSkills, ...matchedTopicSkills]);
+    const matchedRoles = relevantRoles.map((role) => ({ role, skills: roleMatchedSkills(course, role) }))
+      .filter((match) => match.skills.length > 0)
+      .sort((left, right) => right.skills.length - left.skills.length);
+    const roleKeywordMatches = (course.roleKeywords || []).filter((keyword) =>
+      targetRole.toLocaleLowerCase().includes(keyword.toLocaleLowerCase())
+    );
+    const relatedRoleMatch = matchedRoles[0];
+    const relatedRole = relatedRoleMatch?.role || relevantRoles.find((role) =>
+      roleKeywordMatches.some((keyword) => role.title.toLocaleLowerCase().includes(keyword.toLocaleLowerCase()))
+    ) || relevantRoles[0];
+    const roleDomain = relatedRole.domain?.label || relatedRole.domainId || 'your permitted industry';
+    const relevance = selectedRole
+      ? 'JOB_ROLE_RECOMMENDED'
+      : matchedRequiredSkills.length ? 'HIGHLY_RELEVANT' : 'RELATED_DOMAIN';
+    const reasonSkills = relatedRoleMatch?.skills || matchedSkills;
+    const reason = reasonSkills.length
+      ? `${course.title} covers ${reasonSkills.join(', ')}, which ${selectedRole ? `match skills for ${relatedRole.title}` : `are listed for ${relatedRole.title}`} in the ${roleDomain} domain${branchLabel ? ` available to your ${branchLabel} branch` : ''}.`
+      : `${course.title} is listed for ${roleKeywordMatches.join(', ')}, matching ${relatedRole.title} in the ${roleDomain} domain${branchLabel ? ` available to your ${branchLabel} branch` : ''}.`;
+
+    return { ...course, matchedSkills, relevance, reason };
+  });
 }
 
 function promptFor({ target, jdAnalysis, match, evidenceMode, weeks, preferences, courses, certifications }, repairInstruction = '') {
@@ -890,7 +976,7 @@ export async function saveResourceProgress(userId, resourceType, resourceId, inp
 }
 
 function catalogItemMatchesFilters(item, { skill, provider, difficulty, budget }) {
-  if (skill && !(item.skills || []).some((value) => skillsMatch(value, skill))) return false;
+  if (!matchesSkillFilter(item.skills || [], skill)) return false;
   if (provider && !String(item.provider || item.issuer).toLowerCase().includes(provider)) return false;
   if (difficulty && item.difficulty && item.difficulty !== difficulty) return false;
   const priceStatus = item.priceStatus || item.costStatus;

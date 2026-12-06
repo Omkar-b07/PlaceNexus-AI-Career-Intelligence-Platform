@@ -92,11 +92,32 @@ export async function connectDatabase() {
         { name: 'unique_student_learning_resource', unique: true }
       );
       await database.collection('prep_sessions').createIndexes([
+        { key: { userId: 1, module: 1, startAfter: 1 }, name: 'unique_active_prep_start', unique: true,
+          partialFilterExpression: { status: 'active', startAfter: { $type: 'string' } } },
         { key: { userId: 1, module: 1, completedAt: -1 }, name: 'prep_sessions_by_user_module' },
         { key: { userId: 1, sessionId: 1 }, name: 'unique_prep_session_user', unique: true }
       ]);
       await database.collection('prep_questions').createIndexes([
         { key: { module: 1, active: 1, category: 1, topic: 1 }, name: 'prep_questions_by_module_topic' }
+      ]);
+      await database.collection('branch_domain_mappings').createIndexes([
+        { key: { branchId: 1, domainId: 1 }, name: 'unique_branch_domain_mapping', unique: true },
+        { key: { branchId: 1, active: 1, domainId: 1 }, name: 'branch_domain_mappings_by_branch_access' },
+        { key: { active: 1, updatedAt: -1 }, name: 'branch_domain_mappings_by_status' }
+      ]);
+      await database.collection('industry_domains').createIndexes([
+        { key: { id: 1 }, name: 'unique_industry_domain_id', unique: true },
+        { key: { active: 1, title: 1 }, name: 'industry_domains_by_status_title' }
+      ]);
+      await database.collection('industry_job_roles').createIndexes([
+        { key: { id: 1 }, name: 'unique_industry_job_role_id', unique: true },
+        { key: { domainId: 1, active: 1, title: 1 }, name: 'industry_job_roles_by_domain' },
+        { key: { active: 1, title: 1 }, name: 'industry_job_roles_by_title' }
+      ]);
+      await database.collection('industry_companies').createIndexes([
+        { key: { id: 1 }, name: 'unique_industry_company_id', unique: true },
+        { key: { domainIds: 1, active: 1, name: 1 }, name: 'industry_companies_by_domain' },
+        { key: { active: 1, name: 1 }, name: 'industry_companies_by_name' }
       ]);
       return database;
     })().catch((error) => {
@@ -154,6 +175,22 @@ export async function getPrepSessionsCollection() {
 
 export async function getPrepQuestionsCollection() {
   return (await connectDatabase()).collection('prep_questions');
+}
+
+export async function getBranchDomainMappingsCollection() {
+  return (await connectDatabase()).collection('branch_domain_mappings');
+}
+
+export async function getIndustryDomainsCollection() {
+  return (await connectDatabase()).collection('industry_domains');
+}
+
+export async function getIndustryJobRolesCollection() {
+  return (await connectDatabase()).collection('industry_job_roles');
+}
+
+export async function getIndustryCompaniesCollection() {
+  return (await connectDatabase()).collection('industry_companies');
 }
 
 /**

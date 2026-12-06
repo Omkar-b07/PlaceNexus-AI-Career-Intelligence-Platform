@@ -9,7 +9,9 @@
     "reset:tpo": "node --env-file-if-exists=.env scripts/resetTpoPassword.js",
     "test": "node --test test/*.test.js",
     "test:eligibility": "node --test test/eligibilityService.test.js",
-    "import:dsa": "node --env-file-if-exists=.env scripts/importDsa.js"
+    "import:dsa": "node --env-file-if-exists=.env scripts/importDsa.js",
+    "seed:branch-domain-mappings": "node --env-file-if-exists=.env scripts/seedBranchDomainMappings.js",
+    "seed:industry-catalog": "node --env-file-if-exists=.env scripts/seedIndustryCatalog.js"
   },
   "dependencies": {
     "cors": "latest",

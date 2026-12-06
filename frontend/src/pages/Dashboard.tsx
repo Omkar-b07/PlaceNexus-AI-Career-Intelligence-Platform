@@ -30,6 +30,7 @@ import PlacementManagement, {
 import TpoDriveManagement from "../components/TpoDriveManagement";
 import DsaPreparation from "../components/DsaPreparation";
 import AptitudePrep from "../components/AptitudePrep";
+import { canLeavePreparation } from "../hooks/usePreparationResume";
 import InterviewPrep from "../components/InterviewPrep";
 import TpoWorkspace from "../components/TpoWorkspace";
 import type {
@@ -41,6 +42,7 @@ import type {
 } from "../types/career";
 
 const CareerRoadmap = lazy(() => import("../components/CareerRoadmap"));
+const IndustryPreparation = lazy(() => import("../components/IndustryPreparation"));
 
 type View =
   | "placement"
@@ -56,7 +58,8 @@ type View =
   | "interviewPrep"
   | "aptitudePrep"
   | "history"
-  | "careerRoadmap";
+  | "careerRoadmap"
+  | "industryPreparation";
 
 const viewPaths: Record<View, string> = {
   placement: "/placement-hub",
@@ -73,6 +76,7 @@ const viewPaths: Record<View, string> = {
   aptitudePrep: "/aptitude-prep",
   history: "/saved-analyses",
   careerRoadmap: "/career-roadmap",
+  industryPreparation: "/industry-preparation",
 };
 
 function viewFromPath(): View {
@@ -216,6 +220,7 @@ function StudentDashboard({
   const previousDescription = useRef(description);
 
   const navigateTo = (nextView: View, replace = false) => {
+    if (nextView !== view && (view === "aptitudePrep" || view === "interviewPrep") && !canLeavePreparation()) return;
     const path = viewPaths[nextView];
     if (window.location.pathname !== path)
       window.history[replace ? "replaceState" : "pushState"]({}, "", path);
@@ -254,10 +259,17 @@ function StudentDashboard({
 
 
   useEffect(() => {
-    const handlePopState = () => setView(viewFromPath());
+    const handlePopState = () => {
+      const next = viewFromPath();
+      if (next !== view && (view === "aptitudePrep" || view === "interviewPrep") && !canLeavePreparation()) {
+        window.history.pushState({}, "", viewPaths[view]);
+        return;
+      }
+      setView(next);
+    };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     if (previousDescription.current === description) return;
@@ -386,6 +398,7 @@ function StudentDashboard({
     ["simulator", "What-if Simulator"],
     ["plan", "Quick Roadmap"],
     ["careerRoadmap", "Career Roadmap"],
+    ["industryPreparation", "Industry Preparation"],
     ["dsa", "DSA Preparation"],
     ["interviewPrep", "Interview Prep"],
     ["aptitudePrep", "Aptitude Prep"],
@@ -425,6 +438,10 @@ function StudentDashboard({
             ))}
           </nav>
           <div className="sidebar-actions">
+            <p className="sidebar-user">
+              <span className="status-dot" />
+              {studentEmail || "Student workspace"}
+            </p>
             <button
               className={`sidebar-profile ${view === "profile" ? "active" : ""}`}
               type="button"
@@ -433,19 +450,18 @@ function StudentDashboard({
               <UserRound size={16} />
               Profile
             </button>
-            <p className="sidebar-user">
-              <span className="status-dot" />
-              {studentEmail || "Student workspace"}
-            </p>
             {isAuthenticated && onLogout ? (
-              <button
-                className="sidebar-logout"
-                type="button"
-                onClick={onLogout}
-              >
-                <LogOut size={16} />
-                Log out
-              </button>
+              <>
+                <div className="sidebar-logout-divider" role="separator" />
+                <button
+                  className="sidebar-logout"
+                  type="button"
+                  onClick={onLogout}
+                >
+                  <LogOut size={16} />
+                  Logout
+                </button>
+              </>
             ) : (
               onOpenLogin && (
                 <button
@@ -1145,6 +1161,11 @@ function StudentDashboard({
             {view === "careerRoadmap" && (
               <Suspense fallback={<div className="roadmap-state" role="status">Loading Career Roadmap…</div>}>
                 <CareerRoadmap />
+              </Suspense>
+            )}
+            {view === "industryPreparation" && (
+              <Suspense fallback={<div className="roadmap-state" role="status">Loading Industry Preparation…</div>}>
+                <IndustryPreparation onNavigate={navigateTo} />
               </Suspense>
             )}
             {view === "dsa" && <DsaPreparation />}

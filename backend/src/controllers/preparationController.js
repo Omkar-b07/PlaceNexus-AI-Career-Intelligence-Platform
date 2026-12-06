@@ -1,4 +1,4 @@
-import { createPreparationSession, evaluateInterviewAnswer, getPreparationDashboard, getPreparationHistory, listPreparationQuestions, listPreparationTopics, savePreparationAnswers, submitPreparationAnswers } from '../services/preparationService.js';
+import { listActivePreparationSessions, savePreparationPosition, createPreparationSession, evaluateInterviewAnswer, getPreparationDashboard, getPreparationHistory, getPreparationSession, listPreparationQuestions, listPreparationTopics, savePreparationAnswers, submitPreparationAnswers } from '../services/preparationService.js';
 
 function invalid(message) {
   const error = new Error(message);
@@ -47,6 +47,31 @@ export async function createPrepSession(req, res, next) {
   catch (error) { next(error); }
 }
 
+export async function getActivePrepSessions(req, res, next) {
+  try {
+    validateModule(req.preparationModule);
+    const items = await listActivePreparationSessions(req.user.id, req.preparationModule);
+    res.set('Cache-Control', 'no-store').json({ success: true, data: { items } });
+  } catch (error) { next(error); }
+}
+
+export async function savePrepPosition(req, res, next) {
+  try {
+    validateModule(req.preparationModule);
+    const data = await savePreparationPosition(req.user.id, req.preparationModule, req.params.sessionId, req.body?.currentQuestionIndex, req.body?.previousIndex);
+    res.json({ success: true, data });
+  } catch (error) { next(error); }
+}
+
+export async function getPrepSession(req, res, next) {
+  try {
+    validateModule(req.preparationModule);
+    const data = await getPreparationSession(req.user.id, req.preparationModule, req.params.sessionId);
+    res.set('Cache-Control', 'no-store').json({ success:true, data });
+  }
+  catch (error) { next(error); }
+}
+
 export async function submitPrepSession(req, res, next) {
   try { validateModule(req.preparationModule); res.json({ success:true, data:await submitPreparationAnswers(req.user.id, req.preparationModule, req.params.sessionId, req.body || {}) }); }
   catch (error) { next(error); }
@@ -84,6 +109,6 @@ export async function evaluatePrepAnswer(req, res, next) {
   try {
     validateModule(req.preparationModule);
     if (req.preparationModule !== 'interview') throw invalid('Answer evaluation is available in interview preparation.');
-    res.json({ success:true, data:await evaluateInterviewAnswer(req.body || {}) });
+    res.json({ success:true, data:await evaluateInterviewAnswer(req.body || {}, req.user.id) });
   } catch (error) { next(error); }
 }
